@@ -14,7 +14,7 @@ export type IndMeta = {
   name: string;
   overlay: boolean;
   inputs: Input[];
-  outputs: { key: string; label: string; plot: "line" | "histogram" | "dots"; color: string }[];
+  outputs: { key: string; label: string; plot: "line" | "histogram" | "dots" | "background"; color: string }[];
   levels: number[];
 };
 export type IndInfo = { id: number; def: string; params: Record<string, number> };

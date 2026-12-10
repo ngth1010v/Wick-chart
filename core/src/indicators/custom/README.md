@@ -6,6 +6,8 @@ Drop a `.rs` file in this folder and rebuild (`build.bat`, or `npm run tauri dev
 Each file must define `pub fn register(r: &mut Registry)`. That function calls `r.add::<YourType>()` for each indicator in the file.
 Start by copying `hull_ma.rs`.
 
+Private indicators you do not want to push go in `core/src/indicators/private/` instead. That folder is gitignored and works the same way.
+
 ## The `Indicator` trait (`core/src/indicator.rs`)
 
 ```rust
@@ -19,9 +21,9 @@ pub trait Indicator: Clone + Send + 'static {
 - `Meta.id`: must be unique. Prefix your own ids with `custom.`.
 - `Meta.overlay`: `true` draws on the price chart. `false` draws in a new pane below the chart.
 - `Meta.inputs`: generates the settings dialog. Read the values in `new` with `p.int("key")`, `p.float(..)`, `p.bool(..)` and `p.source(..)`.
-- `Meta.outputs`: one entry per plotted series. `next` must write exactly one value per output, in the same order. Write `f64::NAN` for "nothing on this bar".
+- `Meta.outputs`: one entry per plotted series. `Plot::Background` shades the whole bar column (any finite value) and does not affect the price scale. `next` must write exactly one value per output, in the same order. Write `f64::NAN` for "nothing on this bar".
 - `Meta.levels`: horizontal guide lines, for example `vec![70.0, 30.0]`.
-- `Bar`: has `time`, `open`, `high`, `low`, `close`, `tick_volume`, `real_volume` and `spread`. `volume()` returns the volume to use.
+- `Bar`: has `time` (UTC, epoch seconds), `open`, `high`, `low`, `close`, `tick_volume`, `real_volume` and `spread`. `volume()` returns the volume to use.
 
 ## Rules
 

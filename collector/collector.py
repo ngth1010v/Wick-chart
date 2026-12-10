@@ -7,7 +7,7 @@ Usage:
 Every line on stdout is one JSON object. Errors: {"error": "..."} and exit code 1.
 
 File format (DATA_DIR/SYMBOL.m1): little-endian fixed 64-byte records, sorted by time:
-    time i64 (server time, epoch seconds), open/high/low/close f64,
+    time i64 (UTC, epoch seconds; converted from broker server time), open/high/low/close f64,
     tick_volume u64, real_volume u64, spread i32, pad i32
 Must match `Bar` in core/src/data.rs.
 """
@@ -42,14 +42,30 @@ def utc(ts):
     return dt.datetime.fromtimestamp(max(ts, 0), tz=dt.timezone.utc)
 
 
-def fetch(sym, start, end):
-    """M1 bars with start <= time < end."""
-    r = mt5.copy_rates_range(sym, mt5.TIMEFRAME_M1, utc(start), utc(end))
+def server_offset():
+    """Broker server time minus UTC, seconds, rounded to 30 min.
+
+    Uses the freshest quote among all symbols. MT5 does not expose the broker timezone.
+    ponytail: one fixed offset for all history; wrong for brokers that switch DST
+    (GMT+2/+3). Upgrade path: a per-broker DST rule.
+    """
+    last = max((s.time for s in (mt5.symbols_get() or [])), default=0)
+    diff = last - time.time()
+    off = round(diff / 1800) * 1800
+    if not last or abs(diff - off) > 120 or not -12 * 3600 <= off <= 14 * 3600:
+        fail("cannot detect broker timezone: no fresh quotes (market closed?). Retry while the market is open.")
+    return off
+
+
+def fetch(sym, start, end, off):
+    """M1 bars with start <= time < end (UTC). MT5 works in server time, so shift by off."""
+    r = mt5.copy_rates_range(sym, mt5.TIMEFRAME_M1, utc(start + off), utc(end + off))
     if r is None or len(r) == 0:
         return np.zeros(0, REC)
     a = np.zeros(len(r), REC)
     for f in ("time", "open", "high", "low", "close", "tick_volume", "real_volume", "spread"):
         a[f] = r[f]
+    a["time"] -= off
     return a[(a["time"] >= start) & (a["time"] < end)]
 
 
@@ -64,19 +80,20 @@ def download(sym, data_dir):
     info = mt5.symbol_info(sym)
     os.makedirs(data_dir, exist_ok=True)
     path = os.path.join(data_dir, sym + ".m1")
-    end = int(time.time()) + 2 * 86400  # server time can be ahead of UTC
+    off = server_offset()
+    end = int(time.time()) + 86400
 
     if os.path.exists(path) and os.path.getsize(path) >= REC.itemsize:
         old = np.fromfile(path, REC)
         last = int(old["time"][-1])  # refetch last bar: it may have been incomplete
         out(progress=f"updating from {utc(last):%Y-%m-%d %H:%M}", bars=len(old))
-        new = fetch(sym, last, end)
+        new = fetch(sym, last, end, off)
         data = np.concatenate([old[old["time"] < last], new]) if len(new) else old
     else:
         chunks, total, empty = [], 0, 0
         while empty < EMPTY_YEARS_STOP and end > 0:
             start = end - YEAR
-            c = fetch(sym, start, end)
+            c = fetch(sym, start, end, off)
             total += len(c)
             out(progress=f"{utc(start):%Y-%m-%d}", bars=total)
             if len(c):
@@ -106,6 +123,7 @@ def download(sym, data_dir):
         "currency_profit": info.currency_profit,
         "volume_min": info.volume_min,
         "volume_step": info.volume_step,
+        "server_utc_offset": off,
     }
     with open(os.path.join(data_dir, sym + ".json"), "w") as f:
         json.dump(meta, f)

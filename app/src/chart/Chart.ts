@@ -313,9 +313,9 @@ export class Chart {
         const cols: number[] = [];
         if (!p.ind) {
           for (let j = ja; j < jb; j++) { take(w.cols[2][j]); take(w.cols[3][j]); }
-          for (const i of this.inds) if (i.def.overlay) i.def.outputs.forEach((_, k) => cols.push(i.col + k));
+          for (const i of this.inds) if (i.def.overlay) i.def.outputs.forEach((o, k) => { if (o.plot !== "background") cols.push(i.col + k); });
         } else {
-          p.ind.def.outputs.forEach((o, k) => { cols.push(p.ind!.col + k); if (o.plot === "histogram") take(0); });
+          p.ind.def.outputs.forEach((o, k) => { if (o.plot !== "background") cols.push(p.ind!.col + k); if (o.plot === "histogram") take(0); });
           p.ind.def.levels.forEach(take);
         }
         for (const c of cols) for (let j = ja; j < jb; j++) take(w.cols[c][j]);
@@ -429,9 +429,27 @@ export class Chart {
     const [m] = this.panes;
     const c = w.cols;
 
+    const rb = this.rects;
+
+    // background shading (behind candles)
+    for (const p of this.panes) {
+      const inds = p.ind ? [p.ind] : this.inds.filter((i) => i.def.overlay);
+      rb.clear();
+      for (const ind of inds) ind.def.outputs.forEach((o, k) => {
+        const col = c[ind.col + k];
+        if (o.plot !== "background" || !col) return;
+        const color = parseColor(o.color, 0.2);
+        for (let j = ja; j < jb; j++) {
+          if (!isFinite(col[j])) continue;
+          const x = this.X(w.from + j);
+          rb.push(snap(x - this.barW / 2), p.y, snap(x + this.barW / 2), p.y + p.h, color);
+        }
+      });
+      if (rb.n) { r.clip(0, p.y, this.plotW, p.h); r.rects(rb); }
+    }
+
     // candles
     r.clip(0, m.y, this.plotW, m.h);
-    const rb = this.rects;
     rb.clear();
     for (let j = ja; j < jb; j++) {
       const x = this.X(w.from + j), o = c[1][j], hi = c[2][j], lo = c[3][j], cl = c[4][j];
@@ -451,7 +469,7 @@ export class Chart {
       for (const ind of inds) {
         ind.def.outputs.forEach((o, k) => {
           const col = c[ind.col + k];
-          if (!col) return;
+          if (!col || o.plot === "background") return;
           const color = parseColor(o.color);
           if (o.plot === "line") {
             const pts = new Float32Array((jb - ja) * 2);

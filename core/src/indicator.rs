@@ -60,7 +60,8 @@ impl Input {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Plot { Line, Histogram, Dots }
+/// Background: any finite value shades that bar's full column (pane height); NaN = no shade.
+pub enum Plot { Line, Histogram, Dots, Background }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Output {

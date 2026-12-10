@@ -6,3 +6,6 @@ node_modules/
 *.spec
 /WickChart.exe
 __pycache__/
+
+# Private indicators (local only, never pushed)
+/core/src/indicators/private/
