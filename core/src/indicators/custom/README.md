@@ -1,0 +1,31 @@
+# Custom indicators
+
+Drop a `.rs` file in this folder and rebuild (`build.bat`, or `npm run tauri dev` in `app/`).
+`core/build.rs` picks up every file here. There is no list to edit.
+
+Each file must define `pub fn register(r: &mut Registry)`. That function calls `r.add::<YourType>()` for each indicator in the file.
+Start by copying `hull_ma.rs`.
+
+## The `Indicator` trait (`core/src/indicator.rs`)
+
+```rust
+pub trait Indicator: Clone + Send + 'static {
+    fn meta() -> Meta;                              // name, inputs, outputs, pane
+    fn new(p: &Params) -> Self;                     // build from user settings
+    fn next(&mut self, bar: &Bar, out: &mut [f64]); // called once per bar, oldest first
+}
+```
+
+- `Meta.id`: must be unique. Prefix your own ids with `custom.`.
+- `Meta.overlay`: `true` draws on the price chart. `false` draws in a new pane below the chart.
+- `Meta.inputs`: generates the settings dialog. Read the values in `new` with `p.int("key")`, `p.float(..)`, `p.bool(..)` and `p.source(..)`.
+- `Meta.outputs`: one entry per plotted series. `next` must write exactly one value per output, in the same order. Write `f64::NAN` for "nothing on this bar".
+- `Meta.levels`: horizontal guide lines, for example `vec![70.0, 30.0]`.
+- `Bar`: has `time`, `open`, `high`, `low`, `close`, `tick_volume`, `real_volume` and `spread`. `volume()` returns the volume to use.
+
+## Rules
+
+- The indicator is **streaming**. It sees one bar at a time and can never look ahead, so it is safe in replay.
+- During replay, the engine clones your struct to evaluate the bar that is still forming. Keep the state small, and keep the clone cheap.
+- Building blocks are in `crate::ta`: `Sma`, `Ema` (`Ema::rma` for Wilder smoothing), `Wma`, `Stdev`, `Highest`, `Lowest`, `TrueRange` and `Window`.
+- If you can test it, add a `#[cfg(test)]` test and run `cargo test -p wick_core`.

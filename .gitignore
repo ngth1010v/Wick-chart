@@ -1,0 +1,8 @@
+/target
+node_modules/
+/app/dist/
+/collector/build/
+/collector/dist/
+*.spec
+/WickChart.exe
+__pycache__/
