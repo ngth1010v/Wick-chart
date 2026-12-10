@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, IndInfo, IndMeta, Input, LocalSymbol, Mt5Symbol, SOURCES } from "./api";
+import { DEFAULTS, Settings } from "./chart/Chart";
+import { Icon } from "./icons";
 
 const date = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
 
@@ -9,7 +11,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
       <div className={"modal" + (wide ? " wide" : "")} role="dialog" aria-label={title}>
         <div className="modal-head">
           <b>{title}</b>
-          <button onClick={onClose} aria-label="Close">✕</button>
+          <button onClick={onClose} aria-label="Close"><Icon name="x" /></button>
         </div>
         {children}
       </div>
@@ -159,7 +161,7 @@ export function IndicatorDialog({ defs, active, onClose, onAdd, onUpdate, onRemo
               <span>{def.name} <span className="muted">{def.inputs.filter((i) => i.kind === "int" || i.kind === "float").map((i) => a.params[i.key]).join(", ")}</span></span>
               <span>
                 <button onClick={() => setEdit({ def, id: a.id, params: { ...a.params } })}>Settings</button>
-                <button onClick={() => onRemove(a.id)} aria-label={`Remove ${def.name}`}>✕</button>
+                <button onClick={() => onRemove(a.id)} aria-label={`Remove ${def.name}`}><Icon name="x" /></button>
               </span>
             </div>
           );
@@ -174,6 +176,58 @@ export function IndicatorDialog({ defs, active, onClose, onAdd, onUpdate, onRemo
             <span className="muted small">{d.id.startsWith("custom.") ? "custom" : d.overlay ? "overlay" : "pane"}</span>
           </div>
         ))}
+      </div>
+    </Modal>
+  );
+}
+
+type Opt = [value: string | number, label: string][];
+const TZ: Opt = Array.from({ length: 27 }, (_, i) => i - 12)
+  .concat([3.5, 4.5, 5.5, 5.75, 6.5, 9.5]).sort((a, b) => a - b)
+  .map((h) => [h, h === 0 ? "UTC" : `UTC${h > 0 ? "+" : "-"}${Math.floor(Math.abs(h))}:${String(Math.round((Math.abs(h) % 1) * 60)).padStart(2, "0")}`]);
+const SELECTS: Partial<Record<keyof Settings, Opt>> = {
+  crossStyle: [["dashed", "Dashed"], ["dotted", "Dotted"], ["solid", "Solid"]],
+  scale: [["linear", "Linear"], ["log", "Logarithmic"], ["percent", "Percent"]],
+  uiZoom: [0.8, 0.9, 1, 1.1, 1.25, 1.5].map((z) => [z, `${Math.round(z * 100)}%`]),
+  tz: TZ,
+};
+const SECTIONS: [string, [keyof Settings, string][]][] = [
+  ["Theme", [["bg", "Background"], ["panel", "Panels"], ["border", "Borders"], ["text", "Text"], ["accent", "Accent"]]],
+  ["Candles", [["up", "Up body"], ["down", "Down body"], ["wickUp", "Up wick"], ["wickDown", "Down wick"]]],
+  ["Grid & crosshair", [["vertGrid", "Vertical grid"], ["horzGrid", "Horizontal grid"], ["grid", "Grid color"], ["crosshair", "Crosshair color"], ["crossStyle", "Crosshair style"]]],
+  ["Scales", [["scale", "Price scale"], ["uiZoom", "UI zoom"]]],
+  ["Labels", [["priceLine", "Last price line"], ["ohlcLegend", "OHLC legend"], ["indLegend", "Indicator values"]]],
+  ["Time", [["tz", "Timezone (from data time)"]]],
+];
+
+/** Changes apply live; the parent persists them. */
+export function SettingsDialog({ value, onChange, onClose }: { value: Settings; onChange: (s: Settings) => void; onClose: () => void }) {
+  const set = (k: keyof Settings, v: unknown) => onChange({ ...value, [k]: v });
+  const field = (k: keyof Settings) => {
+    const v = value[k], opts = SELECTS[k];
+    if (opts) {
+      return (
+        <select value={String(v)} onChange={(e) => set(k, typeof DEFAULTS[k] === "number" ? +e.target.value : e.target.value)}>
+          {opts.map(([o, l]) => <option key={o} value={String(o)}>{l}</option>)}
+        </select>
+      );
+    }
+    if (typeof v === "boolean") return <input type="checkbox" checked={v} onChange={(e) => set(k, e.target.checked)} />;
+    return <input type="color" value={String(v)} onChange={(e) => set(k, e.target.value)} />;
+  };
+  return (
+    <Modal title="Settings" onClose={onClose} wide>
+      <div className="scroll settings">
+        {SECTIONS.map(([title, rows]) => (
+          <section key={title} className="form">
+            <h4>{title}</h4>
+            {rows.map(([k, label]) => <label key={k}>{label} {field(k)}</label>)}
+          </section>
+        ))}
+      </div>
+      <div className="actions">
+        <button onClick={() => onChange(DEFAULTS)}>Reset to defaults</button>
+        <button className="primary" onClick={onClose}>Done</button>
       </div>
     </Modal>
   );

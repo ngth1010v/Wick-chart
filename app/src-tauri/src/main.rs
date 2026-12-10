@@ -153,7 +153,7 @@ fn open_symbol(app: AppHandle, s: State<AppState>, name: String, tf: String) -> 
 #[tauri::command(async)]
 fn set_tf(s: State<AppState>, tf: String) -> Res<Opened> {
     let tf = parse_tf(&tf)?;
-    with(&s, |e| { e.replay_stop(); e.set_tf(tf); Ok(opened(e)) })
+    with(&s, |e| { e.set_tf(tf); Ok(opened(e)) }) // replay cursor is an M1 index, so replay survives
 }
 
 #[tauri::command(async)]

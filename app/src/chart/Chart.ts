@@ -4,12 +4,22 @@ import * as D from "./drawings";
 import { GAP, parseColor, RectBatch, Renderer, RGBA } from "./gl";
 
 const AXIS_W = 72, TIME_H = 26;
-const BG = "#131722", GRID = "#1e222d", TEXT = "#b2b5be", BORDER = "#2a2e39", CROSS = "#9598a1";
-const UP = parseColor("#26a69a"), DOWN = parseColor("#ef5350");
+
+/** User settings (persisted by the UI). Theme colors also drive the CSS variables. */
+export const DEFAULTS = {
+  bg: "#131722", panel: "#1e222d", border: "#2a2e39", text: "#d1d4dc", accent: "#2962ff",
+  up: "#26a69a", down: "#ef5350", wickUp: "#26a69a", wickDown: "#ef5350",
+  vertGrid: true, horzGrid: true, grid: "#1e222d", crosshair: "#9598a1", crossStyle: "dashed" as "dashed" | "dotted" | "solid",
+  scale: "linear" as "linear" | "log" | "percent", uiZoom: 1,
+  priceLine: true, ohlcLegend: true, indLegend: true,
+  tz: 0, // display offset from data time, hours
+};
+export type Settings = typeof DEFAULTS;
+const DASH = { dashed: [4, 4], dotted: [1, 3], solid: [] };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export type Ind = { info: IndInfo; def: IndMeta; col: number };
-type Pane = { y: number; h: number; ind: Ind | null; min: number; max: number };
+type Pane = { y: number; h: number; ind: Ind | null; min: number; max: number; log: boolean };
 type Drag =
   | { kind: "pan"; x0: number; y0: number; right0: number; manual0: { min: number; max: number } | null }
   | { kind: "pscale"; y0: number; min: number; max: number }
@@ -78,6 +88,20 @@ export class Chart {
   private drag: Drag | null = null;
   private panes: Pane[] = [];
   private dirty = true;
+  private base = 0; // first visible close, for the percent scale
+
+  s: Settings = DEFAULTS;
+  private UP = parseColor(DEFAULTS.up);
+  private DOWN = parseColor(DEFAULTS.down);
+  private WUP = parseColor(DEFAULTS.wickUp);
+  private WDOWN = parseColor(DEFAULTS.wickDown);
+
+  setSettings(s: Settings) {
+    if (s.scale !== this.s.scale) this.manual = null;
+    this.s = s;
+    [this.UP, this.DOWN, this.WUP, this.WDOWN] = [s.up, s.down, s.wickUp, s.wickDown].map((c) => parseColor(c));
+    this.dirty = true;
+  }
 
   onPick?: (index: number) => void;
   onSelect?: (d: D.Drawing | null) => void;
@@ -207,8 +231,17 @@ export class Chart {
 
   private X(i: number) { return this.plotW - (this.right - i) * this.barW; }
   private idx(x: number) { return this.right - (this.plotW - x) / this.barW; }
-  private Y(p: Pane, v: number) { return p.y + ((p.max - v) / (p.max - p.min)) * p.h; }
-  private V(p: Pane, y: number) { return p.max - ((y - p.y) / p.h) * (p.max - p.min); }
+  private F(p: Pane, v: number) { return p.log ? Math.log(v) : v; }
+  private Fi(p: Pane, f: number) { return p.log ? Math.exp(f) : f; }
+  private Y(p: Pane, v: number) { const a = this.F(p, p.max); return p.y + ((a - this.F(p, v)) / (a - this.F(p, p.min))) * p.h; }
+  private V(p: Pane, y: number) { const a = this.F(p, p.max); return this.Fi(p, a - ((y - p.y) / p.h) * (a - this.F(p, p.min))); }
+  private L(t: number) { return t + this.s.tz * 3600; }
+  /** Axis label for a value: percent scale shows change from the first visible close. */
+  private pfmt(p: Pane, v: number) {
+    if (p.ind) return fmtAuto(v);
+    if (this.s.scale === "percent" && this.base) return `${((v / this.base - 1) * 100).toFixed(2)}%`;
+    return this.fmt(v);
+  }
 
   timeToIdx(t: number) {
     const ts = this.times, n = ts.length;
@@ -267,11 +300,12 @@ export class Chart {
     const subs = this.inds.filter((i) => !i.def.overlay);
     const sh = subs.length ? Math.min(160, (this.plotH * 0.6) / subs.length) : 0;
     const mainH = this.plotH - sh * subs.length;
-    this.panes = [{ y: 0, h: mainH, ind: null, min: 0, max: 1 }, ...subs.map((ind, k) => ({ y: mainH + k * sh, h: sh, ind, min: 0, max: 1 }))];
+    this.panes = [{ y: 0, h: mainH, ind: null, min: 0, max: 1, log: false }, ...subs.map((ind, k) => ({ y: mainH + k * sh, h: sh, ind, min: 0, max: 1, log: false }))];
 
     const w = this.win;
     const [a, b] = this.visibleRange();
     const ja = w ? Math.max(0, a - w.from) : 0, jb = w ? Math.min(w.count, b - w.from, this.len - w.from) : 0;
+    this.base = w && jb > ja ? w.cols[4][ja] : 0;
     for (const p of this.panes) {
       let lo = Infinity, hi = -Infinity;
       const take = (v: number) => { if (isFinite(v)) { if (v < lo) lo = v; if (v > hi) hi = v; } };
@@ -287,9 +321,11 @@ export class Chart {
         for (const c of cols) for (let j = ja; j < jb; j++) take(w.cols[c][j]);
       }
       if (!isFinite(lo)) { lo = 0; hi = 1; }
-      const range = hi - lo || Math.abs(hi) * 0.01 || 1;
-      p.min = lo - range * 0.08;
-      p.max = hi + range * 0.08;
+      p.log = !p.ind && this.s.scale === "log" && lo > 0;
+      const fl = this.F(p, lo), fh = this.F(p, hi);
+      const range = fh - fl || Math.abs(fh) * 0.01 || 1;
+      p.min = this.Fi(p, fl - range * 0.08);
+      p.max = this.Fi(p, fh + range * 0.08);
     }
     if (this.manual) { this.panes[0].min = this.manual.min; this.panes[0].max = this.manual.max; }
   }
@@ -297,9 +333,21 @@ export class Chart {
   private paneAt(y: number) { return this.panes.find((p) => y >= p.y && y < p.y + p.h) ?? null; }
 
   private priceTicks(p: Pane) {
-    const step = niceStep((p.max - p.min) / Math.max(2, p.h / 45));
     const out: number[] = [];
-    for (let v = Math.ceil(p.min / step) * step; v <= p.max; v += step) out.push(v);
+    if (p.log) {
+      // one rounded tick per ~45px band, rounded to that band's own price step
+      for (let y = p.y + 20; y < p.y + p.h; y += 45) {
+        const v = this.V(p, y), st = niceStep(Math.abs(v - this.V(p, y + 45)));
+        const r = Math.round(v / st) * st;
+        if (out[out.length - 1] !== r) out.push(r);
+      }
+      return out;
+    }
+    const pc = !p.ind && this.s.scale === "percent" ? this.base : 0;
+    const to = (v: number) => (pc ? (v / pc - 1) * 100 : v), from = (q: number) => (pc ? pc * (1 + q / 100) : q);
+    const lo = to(p.min), hi = to(p.max);
+    const step = niceStep((hi - lo) / Math.max(2, p.h / 45));
+    for (let q = Math.ceil(lo / step) * step; q <= hi; q += step) out.push(from(q));
     return out;
   }
 
@@ -320,9 +368,9 @@ export class Chart {
       return Math.floor(t / unit);
     };
     const out: { x: number; s: string; major: boolean }[] = [];
-    let prevKey = key(ts[a]), prevDay = Math.floor(ts[a] / 86400), lastX = -1e9;
+    let prevKey = key(this.L(ts[a])), prevDay = Math.floor(this.L(ts[a]) / 86400), lastX = -1e9;
     for (let i = a + 1; i <= hiIdx; i++) {
-      const t = ts[i], k = key(t);
+      const t = this.L(ts[i]), k = key(t);
       if (k === prevKey) continue;
       prevKey = k;
       const x = this.X(i);
@@ -357,11 +405,11 @@ export class Chart {
 
     // background + grid
     const g = this.bgx;
-    g.fillStyle = BG;
+    g.fillStyle = this.s.bg;
     g.fillRect(0, 0, w, h);
-    g.fillStyle = GRID;
-    for (const t of ticks) g.fillRect(Math.round(t.x), 0, 1, this.plotH);
-    for (const p of this.panes) for (const v of this.priceTicks(p)) g.fillRect(0, Math.round(this.Y(p, v)), this.plotW, 1);
+    g.fillStyle = this.s.grid;
+    if (this.s.vertGrid) for (const t of ticks) g.fillRect(Math.round(t.x), 0, 1, this.plotH);
+    if (this.s.horzGrid) for (const p of this.panes) for (const v of this.priceTicks(p)) g.fillRect(0, Math.round(this.Y(p, v)), this.plotW, 1);
 
     this.renderSeries();
     this.renderOverlay(ticks);
@@ -387,9 +435,9 @@ export class Chart {
     rb.clear();
     for (let j = ja; j < jb; j++) {
       const x = this.X(w.from + j), o = c[1][j], hi = c[2][j], lo = c[3][j], cl = c[4][j];
-      const col = cl >= o ? UP : DOWN;
+      const col = cl >= o ? this.UP : this.DOWN;
       const wx = snap(x - wick / 2);
-      rb.push(wx, snap(this.Y(m, hi)), wx + wick, Math.max(snap(this.Y(m, lo)), snap(this.Y(m, hi)) + px), col);
+      rb.push(wx, snap(this.Y(m, hi)), wx + wick, Math.max(snap(this.Y(m, lo)), snap(this.Y(m, hi)) + px), cl >= o ? this.WUP : this.WDOWN);
       const bx = snap(x - bodyW / 2), by = snap(this.Y(m, Math.max(o, cl)));
       rb.push(bx, by, Math.max(bx + wick, snap(x + bodyW / 2)), Math.max(by + px, snap(this.Y(m, Math.min(o, cl)))), col);
     }
@@ -415,7 +463,7 @@ export class Chart {
             r.polyline(pts, color, 1.5);
           } else {
             rb.clear();
-            const neg: RGBA = [DOWN[0], DOWN[1], DOWN[2], 0.8];
+            const neg: RGBA = [this.DOWN[0], this.DOWN[1], this.DOWN[2], 0.8];
             const hw = o.plot === "dots" ? 1.5 : Math.max(wick, this.barW * 0.6) / 2;
             const zero = this.Y(p, Math.max(p.min, Math.min(p.max, 0)));
             for (let j = ja; j < jb; j++) {
@@ -461,25 +509,26 @@ export class Chart {
     x.restore();
 
     // axes
-    x.fillStyle = BG;
+    const { bg, border, text } = this.s;
+    x.fillStyle = bg;
     x.fillRect(plotW, 0, AXIS_W, this.h);
     x.fillRect(0, plotH, this.w, TIME_H);
-    x.fillStyle = BORDER;
+    x.fillStyle = border;
     x.fillRect(plotW, 0, 1, plotH);
     x.fillRect(0, plotH, this.w, 1);
     for (const p of this.panes) {
       if (p.y > 0) x.fillRect(0, p.y, this.w, 1);
-      x.fillStyle = TEXT;
+      x.fillStyle = text;
       x.textAlign = "left";
       for (const v of this.priceTicks(p)) {
         const y = this.Y(p, v);
-        if (y > p.y + 6 && y < p.y + p.h - 6) x.fillText(p.ind ? fmtAuto(v) : this.fmt(v), plotW + 6, y);
+        if (y > p.y + 6 && y < p.y + p.h - 6) x.fillText(this.pfmt(p, v), plotW + 6, y);
       }
-      x.fillStyle = BORDER;
+      x.fillStyle = border;
     }
     x.textAlign = "center";
     for (const t of ticks) {
-      x.fillStyle = t.major ? "#d1d4dc" : TEXT;
+      x.fillStyle = text;
       x.font = t.major ? "bold 11px system-ui, sans-serif" : "11px system-ui, sans-serif";
       x.fillText(t.s, t.x, plotH + TIME_H / 2);
     }
@@ -488,15 +537,15 @@ export class Chart {
     // last price
     const last = this.winBar(this.len - 1);
     const lastPrice = last?.c ?? this.view?.bid;
-    if (lastPrice !== undefined && isFinite(lastPrice)) {
+    if (this.s.priceLine && lastPrice !== undefined && isFinite(lastPrice)) {
       const y = this.Y(m, lastPrice);
-      const col = !last ? "#2962ff" : last.c >= last.o ? "#26a69a" : "#ef5350";
+      const col = !last ? this.s.accent : last.c >= last.o ? this.s.up : this.s.down;
       if (y > m.y && y < m.y + m.h) {
         x.strokeStyle = col;
         x.setLineDash([2, 2]);
         x.beginPath(); x.moveTo(0, Math.round(y) + 0.5); x.lineTo(plotW, Math.round(y) + 0.5); x.stroke();
         x.setLineDash([]);
-        this.axisLabel(x, plotW, y, this.fmt(lastPrice), col);
+        this.axisLabel(x, plotW, y, this.pfmt(m, lastPrice), col);
       }
     }
 
@@ -531,15 +580,15 @@ export class Chart {
       x.fillText(text, this.plotW - tw - 75, y);
     };
     for (const p of sim.positions) {
-      hl(p.entry, "#2962ff", `${p.side.toUpperCase()} ${p.lots}  ${p.pnl >= 0 ? "+" : ""}${p.pnl.toFixed(2)}`);
-      hl(p.sl, "#ef5350", `SL #${p.id}`);
-      hl(p.tp, "#26a69a", `TP #${p.id}`);
+      hl(p.entry, this.s.accent, `${p.side.toUpperCase()} ${p.lots}  ${p.pnl >= 0 ? "+" : ""}${p.pnl.toFixed(2)}`);
+      hl(p.sl, this.s.down, `SL #${p.id}`);
+      hl(p.tp, this.s.up, `TP #${p.id}`);
     }
     for (const t of sim.history.slice(-300)) {
       const x0 = this.X(this.timeToIdx(t.entry_time)), x1 = this.X(this.timeToIdx(t.exit_time));
       if (x1 < 0 || x0 > this.plotW) continue;
       const y0 = this.Y(m, t.entry), y1 = this.Y(m, t.exit);
-      x.strokeStyle = t.pnl >= 0 ? "#26a69a" : "#ef5350";
+      x.strokeStyle = t.pnl >= 0 ? this.s.up : this.s.down;
       x.setLineDash([3, 3]);
       x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
       x.setLineDash([]);
@@ -549,7 +598,7 @@ export class Chart {
         x.moveTo(cx, cy); x.lineTo(cx - 5, cy + (up ? 8 : -8)); x.lineTo(cx + 5, cy + (up ? 8 : -8));
         x.fill();
       };
-      tri(x0, y0, t.side === "buy", t.side === "buy" ? "#2962ff" : "#ef5350");
+      tri(x0, y0, t.side === "buy", t.side === "buy" ? this.s.accent : this.s.down);
       tri(x1, y1, t.side !== "buy", "#787b86");
     }
   }
@@ -559,20 +608,22 @@ export class Chart {
     const b = this.winBar(clamp(hov, 0, this.len - 1));
     x.textAlign = "left";
     x.font = "12px system-ui, sans-serif";
-    const m = this.panes[0];
+    const m = this.panes[0], TEXT = this.s.text;
     let y = m.y + 14;
-    if (this.meta) {
+    if (!this.s.ohlcLegend) y -= 17;
+    else if (this.meta) {
       let cx = 8;
       const put = (s: string, col: string) => { x.fillStyle = col; x.fillText(s, cx, y); cx += x.measureText(s).width + 8; };
-      put(`${this.meta.name} · ${this.tf}`, "#d1d4dc");
+      put(`${this.meta.name} · ${this.tf}`, TEXT);
       if (b) {
-        const col = b.c >= b.o ? "#26a69a" : "#ef5350";
+        const col = b.c >= b.o ? this.s.up : this.s.down;
         for (const [k, v] of [["O", b.o], ["H", b.h], ["L", b.l], ["C", b.c]] as const) { put(k, TEXT); cx -= 6; put(this.fmt(v), col); }
         put(`V ${fmtAuto(b.v)}`, TEXT);
       }
     }
     const values = (ind: Ind) => ind.def.outputs.map((_, k) => (b ? fmtAuto(this.win!.cols[ind.col + k]?.[b.j] ?? NaN) : ""));
     const params = (ind: Ind) => ind.def.inputs.filter((i) => i.kind === "int" || i.kind === "float").map((i) => ind.info.params[i.key]).join(" ");
+    if (!this.s.indLegend) return;
     for (const ind of this.inds.filter((i) => i.def.overlay)) {
       y += 17;
       let cx = 8;
@@ -608,9 +659,9 @@ export class Chart {
     if (!ms || ms.x >= this.plotW || ms.y >= this.plotH) return;
     const i = Math.round(this.idx(ms.x));
     const cx = Math.round(this.X(i)) + 0.5, cy = Math.round(ms.y) + 0.5;
-    x.strokeStyle = this.pickMode ? "#2962ff" : CROSS;
+    x.strokeStyle = this.pickMode ? this.s.accent : this.s.crosshair;
     x.lineWidth = this.pickMode ? 2 : 1;
-    x.setLineDash(this.pickMode ? [] : [4, 4]);
+    x.setLineDash(this.pickMode ? [] : DASH[this.s.crossStyle]);
     x.beginPath();
     x.moveTo(cx, 0); x.lineTo(cx, this.plotH);
     if (!this.pickMode) { x.moveTo(0, cy); x.lineTo(this.plotW, cy); }
@@ -618,10 +669,10 @@ export class Chart {
     x.setLineDash([]);
     x.lineWidth = 1;
     const p = this.paneAt(ms.y);
-    if (p) this.axisLabel(x, this.plotW, ms.y, p.ind ? fmtAuto(this.V(p, ms.y)) : this.fmt(this.V(p, ms.y)), "#363a45");
+    if (p) this.axisLabel(x, this.plotW, ms.y, this.pfmt(p, this.V(p, ms.y)), "#363a45");
     const t = this.idxToTime(i);
     if (t) {
-      const d = new Date(t * 1000);
+      const d = new Date(this.L(t) * 1000);
       const s = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(2)}  ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
       x.font = "11px system-ui, sans-serif";
       const tw = x.measureText(s).width + 12;
@@ -632,7 +683,7 @@ export class Chart {
       x.fillText(s, cx, this.plotH + TIME_H / 2);
     }
     if (this.pickMode) {
-      x.fillStyle = "#2962ff";
+      x.fillStyle = this.s.accent;
       x.textAlign = "left";
       x.fillText("Click a bar to start replay from it", cx + 8, 40);
     }
@@ -720,15 +771,16 @@ export class Chart {
       case "pan": {
         this.right = this.clampRight(d.right0 - (mx - d.x0) / this.barW);
         if (d.manual0) {
-          const dp = ((my - d.y0) / m.h) * (d.manual0.max - d.manual0.min);
-          this.manual = { min: d.manual0.min + dp, max: d.manual0.max + dp };
+          const lo = this.F(m, d.manual0.min), hi = this.F(m, d.manual0.max), dp = ((my - d.y0) / m.h) * (hi - lo);
+          this.manual = { min: this.Fi(m, lo + dp), max: this.Fi(m, hi + dp) };
         }
         break;
       }
       case "pscale": {
         const f = Math.exp((my - d.y0) * 0.006);
-        const mid = (d.min + d.max) / 2, half = ((d.max - d.min) / 2) * f;
-        this.manual = { min: mid - half, max: mid + half };
+        const lo = this.F(m, d.min), hi = this.F(m, d.max);
+        const mid = (lo + hi) / 2, half = ((hi - lo) / 2) * f;
+        this.manual = { min: this.Fi(m, mid - half), max: this.Fi(m, mid + half) };
         break;
       }
       case "tscale":

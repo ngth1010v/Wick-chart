@@ -1,5 +1,7 @@
 // Drawing tools. Anchors are (time, price) so drawings survive timeframe changes.
 
+import type { IconName } from "../icons";
+
 export type DType =
   | "trend" | "ray" | "extended" | "hline" | "hray" | "vline" | "rect"
   | "channel" | "fib" | "long" | "short" | "text" | "measure";
@@ -7,20 +9,20 @@ export type DType =
 export type Pt = { t: number; p: number };
 export type Drawing = { id: string; type: DType; pts: Pt[]; color: string; width: number; locked?: boolean; text?: string };
 
-export const TOOLS: { type: DType; label: string; title: string }[] = [
-  { type: "trend", label: "╱", title: "Trend line" },
-  { type: "ray", label: "↗", title: "Ray" },
-  { type: "extended", label: "⟋", title: "Extended line" },
-  { type: "hline", label: "─", title: "Horizontal line" },
-  { type: "hray", label: "⟶", title: "Horizontal ray" },
-  { type: "vline", label: "│", title: "Vertical line" },
-  { type: "rect", label: "▭", title: "Rectangle" },
-  { type: "channel", label: "▱", title: "Parallel channel" },
-  { type: "fib", label: "F", title: "Fib retracement" },
-  { type: "long", label: "L", title: "Long position" },
-  { type: "short", label: "S", title: "Short position" },
-  { type: "text", label: "T", title: "Text" },
-  { type: "measure", label: "⇕", title: "Measure (price / time range)" },
+export const TOOLS: { type: DType; icon: IconName; title: string }[] = [
+  { type: "trend", icon: "line-segment", title: "Trend line" },
+  { type: "ray", icon: "arrow-line-up-right", title: "Ray" },
+  { type: "extended", icon: "arrows-out-simple", title: "Extended line" },
+  { type: "hline", icon: "minus", title: "Horizontal line" },
+  { type: "hray", icon: "arrow-line-right", title: "Horizontal ray" },
+  { type: "vline", icon: "line-vertical", title: "Vertical line" },
+  { type: "rect", icon: "rectangle", title: "Rectangle" },
+  { type: "channel", icon: "parallelogram", title: "Parallel channel" },
+  { type: "fib", icon: "rows", title: "Fib retracement" },
+  { type: "long", icon: "trend-up", title: "Long position" },
+  { type: "short", icon: "trend-down", title: "Short position" },
+  { type: "text", icon: "text-t", title: "Text" },
+  { type: "measure", icon: "ruler", title: "Measure (price / time range)" },
 ];
 
 /** Clicks needed to create each type. */

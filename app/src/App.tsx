@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, IndInfo, IndMeta, LocalSymbol, Side, View } from "./api";
-import { Chart } from "./chart/Chart";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { Chart, DEFAULTS, Settings } from "./chart/Chart";
 import { Drawing, DType, TOOLS } from "./chart/drawings";
-import { IndicatorDialog, SymbolDialog } from "./Dialogs";
+import { IndicatorDialog, SettingsDialog, SymbolDialog } from "./Dialogs";
+import { Icon } from "./icons";
 
 const TFS = ["M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1", "MN1"];
 const SPEEDS = [1, 2, 5, 10, 30, 60, 120, 300, 600]; // M1 bars per second
@@ -11,7 +13,7 @@ const store = {
   set: (k: string, v: unknown) => localStorage.setItem("wick:" + k, JSON.stringify(v)),
 };
 const num = (s: string) => (s.trim() === "" || !isFinite(+s) ? null : +s);
-const fmtTime = (t: number) => new Date(t * 1000).toISOString().slice(0, 16).replace("T", " ");
+const fmtTime = (t: number, tz: number) => new Date((t + tz * 3600) * 1000).toISOString().slice(0, 16).replace("T", " ");
 
 export default function App() {
   const host = useRef<HTMLDivElement>(null);
@@ -23,7 +25,8 @@ export default function App() {
   const [inds, setInds] = useState<IndInfo[]>([]);
   const [view, setView] = useState<View | null>(null);
   const [digits, setDigits] = useState(5);
-  const [dialog, setDialog] = useState<"symbols" | "indicators" | null>(null);
+  const [dialog, setDialog] = useState<"symbols" | "indicators" | "settings" | null>(null);
+  const [settings, setSettings] = useState<Settings>({ ...DEFAULTS, ...store.get("settings", {}) });
   const [tool, setTool] = useState<DType | null>(null);
   const [magnet, setMagnet] = useState(true);
   const [hidden, setHidden] = useState(false);
@@ -35,6 +38,8 @@ export default function App() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const symRef = useRef<string | null>(null);
+  const tfSwitch = useRef(0); // bumped by each timeframe switch: replay steps started before it are dropped
+  const switching = useRef(false);
   symRef.current = sym;
 
   const fail = useCallback((e: unknown) => { setError(String(e)); setPlaying(false); }, []);
@@ -66,6 +71,15 @@ export default function App() {
     return () => c.destroy();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // ---------------------------------------------------------------- settings
+  useEffect(() => {
+    chart.current!.setSettings(settings);
+    store.set("settings", settings);
+    const r = document.documentElement.style;
+    for (const k of ["bg", "panel", "border", "text", "accent", "up", "down"] as const) r.setProperty("--" + k, settings[k]);
+    getCurrentWebview().setZoom(settings.uiZoom).catch(fail);
+  }, [settings, fail]);
 
   const open = async (name: string, timeframe: string, d = defs, first = false) => {
     const c = chart.current!;
@@ -99,18 +113,22 @@ export default function App() {
     const c = chart.current!;
     if (!sym || t === tf) return;
     setBusy(`Building ${t}…`);
+    switching.current = true;
+    tfSwitch.current++;
     try {
-      setPlaying(false);
-      const anchor = c.idxToTime(c.right - (c.plotW / c.barW) / 2); // keep the centre time in view
+      // Keep the centre bar in place; if the centre is past the last bar (e.g. replay), keep the last bar in place instead.
+      const ai = Math.min(c.right - (c.plotW / c.barW) / 2, c.len - 1);
+      const atEnd = ai === c.len - 1, off = c.right - ai, anchor = c.idxToTime(ai);
       const o = await api.setTf(t);
       const times = await api.times();
       c.setData(o.meta, t, o.tf_seconds, o.view.len, times, o.view, true);
-      c.right = c.timeToIdx(anchor) + (c.plotW / c.barW) / 2;
+      c.right = (atEnd ? c.len - 1 : c.timeToIdx(anchor)) + off;
       c.setInds(o.indicators, defs);
       setView(o.view);
       setTf(t);
       store.set("tf", t);
     } catch (e) { fail(e); }
+    switching.current = false;
     setBusy("");
   };
 
@@ -147,9 +165,10 @@ export default function App() {
     const n = Math.max(1, Math.round(speed / rate));
     let inFlight = false;
     const id = setInterval(() => {
-      if (inFlight) return;
+      if (inFlight || switching.current) return;
       inFlight = true;
-      api.replayStep(n).then(apply).catch(fail).finally(() => { inFlight = false; });
+      const gen = tfSwitch.current;
+      api.replayStep(n).then((v) => gen === tfSwitch.current && apply(v)).catch(fail).finally(() => { inFlight = false; });
     }, 1000 / rate);
     return () => clearInterval(id);
   }, [playing, speed, apply, fail]);
@@ -184,32 +203,34 @@ export default function App() {
   return (
     <div className="app">
       <header className="top">
-        <button className="sym" onClick={() => setDialog("symbols")} title="Symbols">{sym ?? "Symbols…"} ▾</button>
+        <button className="sym" onClick={() => setDialog("symbols")} title="Symbols">{sym ?? "Symbols…"} <Icon name="caret-down" size={14} /></button>
         <select value={sym ?? ""} onChange={(e) => open(e.target.value, tf)} aria-label="Downloaded symbol">
           {local.map((s) => <option key={s.name}>{s.name}</option>)}
         </select>
         <span className="sep" />
         {TFS.map((t) => <button key={t} className={t === tf ? "on" : ""} onClick={() => changeTf(t)}>{t}</button>)}
         <span className="sep" />
-        <button onClick={() => setDialog("indicators")} disabled={!sym}>ƒ Indicators</button>
+        <button onClick={() => setDialog("indicators")} disabled={!sym}><Icon name="function" /> Indicators</button>
         <span className="sep" />
         <button className={picking || replaying ? "on" : ""} onClick={replaying ? stopReplay : pickReplayStart} disabled={!sym}>
-          {replaying ? "■ Exit replay" : picking ? "Pick a bar…" : "⏪ Replay"}
+          <Icon name={replaying ? "stop" : "clock-counter-clockwise"} />
+          {replaying ? "Exit replay" : picking ? "Pick a bar…" : "Replay"}
         </button>
         <span className="grow" />
         {busy && <span className="muted">{busy}</span>}
         <span className="muted small">v0.0.0-beta</span>
+        <button onClick={() => setDialog("settings")} title="Settings" aria-label="Settings"><Icon name="gear-six" /></button>
       </header>
 
       <aside className="tools">
-        <button className={!tool ? "on" : ""} onClick={() => pickTool(null)} title="Cursor">➤</button>
+        <button className={!tool ? "on" : ""} onClick={() => pickTool(null)} title="Cursor"><Icon name="cursor" /></button>
         {TOOLS.map((t) => (
-          <button key={t.type} className={tool === t.type ? "on" : ""} title={t.title} onClick={() => pickTool(t.type)}>{t.label}</button>
+          <button key={t.type} className={tool === t.type ? "on" : ""} title={t.title} onClick={() => pickTool(t.type)}><Icon name={t.icon} /></button>
         ))}
         <hr />
-        <button className={magnet ? "on" : ""} title="Magnet (snap to OHLC)" onClick={() => { chart.current!.magnet = !magnet; setMagnet(!magnet); }}>🧲</button>
-        <button className={hidden ? "on" : ""} title="Hide all drawings" onClick={() => { chart.current!.hidden = !hidden; chart.current!.redraw(); setHidden(!hidden); }}>👁</button>
-        <button title="Delete all drawings" onClick={() => { const c = chart.current!; c.drawings = []; c.select(null); saveDrawings(); c.redraw(); }}>🗑</button>
+        <button className={magnet ? "on" : ""} title="Magnet (snap to OHLC)" onClick={() => { chart.current!.magnet = !magnet; setMagnet(!magnet); }}><Icon name="magnet" /></button>
+        <button className={hidden ? "on" : ""} title="Hide all drawings" onClick={() => { chart.current!.hidden = !hidden; chart.current!.redraw(); setHidden(!hidden); }}><Icon name={hidden ? "eye-slash" : "eye"} /></button>
+        <button title="Delete all drawings" onClick={() => { const c = chart.current!; c.drawings = []; c.select(null); saveDrawings(); c.redraw(); }}><Icon name="trash" /></button>
       </aside>
 
       <main className="chart-wrap">
@@ -223,29 +244,29 @@ export default function App() {
             {selected.type === "text" && (
               <input autoFocus placeholder="Text" value={selected.text ?? ""} onChange={(e) => editSel({ text: e.target.value })} />
             )}
-            <button className={selected.locked ? "on" : ""} onClick={() => editSel({ locked: !selected.locked })}>{selected.locked ? "🔒" : "🔓"}</button>
-            <button onClick={() => chart.current!.cloneSelected()} title="Clone">⧉</button>
-            <button onClick={() => chart.current!.deleteSelected()} title="Delete">🗑</button>
+            <button className={selected.locked ? "on" : ""} onClick={() => editSel({ locked: !selected.locked })}><Icon name={selected.locked ? "lock" : "lock-open"} /></button>
+            <button onClick={() => chart.current!.cloneSelected()} title="Clone"><Icon name="copy" /></button>
+            <button onClick={() => chart.current!.deleteSelected()} title="Delete"><Icon name="trash" /></button>
           </div>
         )}
-        {error && <div className="toast" onClick={() => setError("")}>{error} <b>✕</b></div>}
+        {error && <div className="toast" onClick={() => setError("")}>{error} <Icon name="x" size={14} /></div>}
       </main>
 
       {replaying && view && (
         <>
           <footer className="replay">
-            <button onClick={() => setPlaying(!playing)} disabled={view.replay_end}>{playing ? "⏸ Pause" : "▶ Play"}</button>
-            <button onClick={() => run(api.replayStep(1))} title="Next M1 (→)">+1m</button>
-            <button onClick={() => run(api.replayStepBar())} title="Next bar (Shift+→)">⏭ Bar</button>
+            <button onClick={() => setPlaying(!playing)} disabled={view.replay_end}><Icon name={playing ? "pause" : "play"} />{playing ? "Pause" : "Play"}</button>
+            <button onClick={() => run(api.replayStep(1))} title="Next M1 (→)"><Icon name="caret-right" />1m</button>
+            <button onClick={() => run(api.replayStepBar())} title="Next bar (Shift+→)"><Icon name="skip-forward" />Bar</button>
             <label>Speed
               <select value={speed} onChange={(e) => { setSpeed(+e.target.value); store.set("speed", +e.target.value); }}>
                 {SPEEDS.map((s) => <option key={s} value={s}>{s} M1/s</option>)}
               </select>
             </label>
-            <button onClick={pickReplayStart} title="Choose a new start bar">↺ Jump</button>
-            <span className="muted">{fmtTime(view.replay_time!)}{view.replay_end ? " · end of data" : ""}</span>
+            <button onClick={pickReplayStart} title="Choose a new start bar"><Icon name="arrow-counter-clockwise" />Jump</button>
+            <span className="muted">{fmtTime(view.replay_time!, settings.tz)}{view.replay_end ? " · end of data" : ""}</span>
             <span className="grow" />
-            <button onClick={stopReplay}>Exit</button>
+            <button onClick={stopReplay}><Icon name="x" />Exit</button>
           </footer>
           <TradePanel view={view} digits={digits} run={run} />
         </>
@@ -255,6 +276,9 @@ export default function App() {
         <SymbolDialog local={local} onClose={() => setDialog(null)}
           onChanged={() => api.localSymbols().then(setLocal)}
           onOpen={(s) => { setDialog(null); open(s, tf, defs, !sym); }} />
+      )}
+      {dialog === "settings" && (
+        <SettingsDialog value={settings} onChange={setSettings} onClose={() => setDialog(null)} />
       )}
       {dialog === "indicators" && (
         <IndicatorDialog defs={defs} active={inds} onClose={() => setDialog(null)}

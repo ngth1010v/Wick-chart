@@ -317,4 +317,18 @@ mod tests {
         e.replay_stop();
         assert_eq!(e.len(), 20);
     }
+
+    #[test]
+    fn replay_survives_timeframe_switch() {
+        let mut e = Engine::new(registry(), SymbolMeta::default(), m1(100), Tf::Min(5));
+        e.replay_start(9, 1000.0);
+        e.replay_step(2); // 52 M1 bars revealed
+        let t = e.view().replay_time;
+        e.set_tf(Tf::Min(1));
+        assert_eq!((e.len(), e.view().replay_time), (52, t));
+        e.set_tf(Tf::Min(15)); // bars of 15 M1: 3 closed + 1 forming with 7
+        assert_eq!(e.len(), 4);
+        assert_eq!(e.bar(3).close, e.m1[51].close);
+        assert!(e.view().sim.is_some());
+    }
 }

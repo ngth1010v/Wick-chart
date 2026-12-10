@@ -2,10 +2,10 @@
 * { box-sizing: border-box; }
 html, body, #root { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 13px system-ui, sans-serif; overflow: hidden; user-select: none; }
 button, select, input { font: inherit; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 4px 8px; }
-button { cursor: pointer; }
+button { cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
 button:hover:not(:disabled) { background: var(--border); }
 button:disabled { opacity: .4; cursor: default; }
-button.on { color: var(--accent); background: #2962ff22; }
+button.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 button.primary { background: var(--accent); color: #fff; }
 input, select { border-color: var(--border); background: var(--bg); }
 input:focus-visible, select:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
@@ -28,12 +28,12 @@ th { color: var(--muted); font-weight: 500; }
 .top { grid-area: top; display: flex; align-items: center; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--border); background: var(--bg); }
 .top .sym { font-weight: 600; }
 .tools { grid-area: tools; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0; border-right: 1px solid var(--border); overflow-y: auto; }
-.tools button { width: 34px; height: 32px; padding: 0; font-size: 15px; }
+.tools button { width: 34px; height: 32px; padding: 0; }
 .chart-wrap { grid-area: chart; position: relative; min-width: 0; min-height: 0; }
 .chart { position: absolute; inset: 0; }
 .dtool { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; align-items: center; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 4px; box-shadow: 0 4px 16px #0008; }
 .dtool input[type=color] { width: 30px; height: 26px; padding: 0 2px; }
-.toast { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: #4a1d1d; border: 1px solid var(--down); padding: 8px 12px; border-radius: 6px; cursor: pointer; max-width: 80%; white-space: pre-wrap; }
+.toast { display: flex; align-items: center; gap: 8px; position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); background: #4a1d1d; border: 1px solid var(--down); padding: 8px 12px; border-radius: 6px; cursor: pointer; max-width: 80%; white-space: pre-wrap; }
 .replay { grid-area: replay; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-top: 1px solid var(--border); }
 .replay label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
 .trade { grid-area: trade; width: 250px; padding: 10px; border-left: 1px solid var(--border); overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
@@ -44,11 +44,10 @@ th { color: var(--muted); font-weight: 500; }
 .kv input { width: 70px; padding: 2px 4px; }
 .pos { border: 1px solid var(--border); border-radius: 4px; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
 .buysell { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 4px; }
-.buysell button { color: #fff; font-weight: 600; padding: 8px; }
+.buysell button { color: #fff; font-weight: 600; padding: 8px; flex-direction: column; gap: 0; }
 .buy { background: var(--accent); }
 .sell { background: var(--down); }
-.buy:hover:not(:disabled) { background: #1e4bd8; }
-.sell:hover:not(:disabled) { background: #d43c3a; }
+.buy:hover:not(:disabled), .sell:hover:not(:disabled) { filter: brightness(.9); }
 
 .backdrop { position: fixed; inset: 0; background: #0009; display: grid; place-items: center; z-index: 10; }
 .modal { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px; width: 420px; max-height: 85vh; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 10px 40px #000a; user-select: text; }
@@ -64,3 +63,7 @@ th { color: var(--muted); font-weight: 500; }
 .form label { display: flex; justify-content: space-between; align-items: center; }
 .form input[type=number], .form select { width: 140px; }
 .actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.settings { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px 24px; max-height: 70vh; }
+.settings h4 { margin-top: 8px; }
+.settings input[type=color] { width: 44px; height: 24px; padding: 0 2px; }
+.settings input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--accent); }
