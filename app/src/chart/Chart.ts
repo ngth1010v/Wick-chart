@@ -92,6 +92,9 @@ export class Chart {
   pickMode = false;
 
   private mouse: { x: number; y: number } | null = null;
+  /** Crosshair position while creating/editing a drawing (magnet and Shift applied); null = follow the mouse. */
+  private snap: { x: number; y: number } | null = null;
+  private shift = false;
   private drag: Drag | null = null;
   private panes: Pane[] = [];
   private dirty = true;
@@ -291,14 +294,21 @@ export class Chart {
     return { t: c[0][j], o: c[1][j], h: c[2][j], l: c[3][j], c: c[4][j], v: c[5][j], j };
   }
 
-  /** Mouse position to anchor point in pane m (bar-snapped time; price magnet-snapped on the main pane). */
-  private pt(m: Pane, mx: number, my: number): D.Pt {
+  /**
+   * Mouse position to anchor point in pane m (bar-snapped time; price magnet-snapped on the main pane).
+   * With Shift held and a reference point, locks to a horizontal or vertical line through it, whichever is closer.
+   */
+  private pt(m: Pane, mx: number, my: number, ref?: D.Pt): D.Pt {
     const i = Math.round(this.idx(mx));
     let p = this.V(m, my);
     const b = this.magnet && !m.ind ? this.winBar(i) : null;
     if (b) {
       const best = [b.o, b.h, b.l, b.c].reduce((a, v) => (Math.abs(this.Y(m, v) - my) < Math.abs(this.Y(m, a) - my) ? v : a));
       if (Math.abs(this.Y(m, best) - my) < 14) p = best;
+    }
+    if (this.shift && ref) {
+      const horiz = Math.abs(mx - this.X(this.timeToIdx(ref.t))) >= Math.abs(my - this.Y(m, ref.p));
+      return horiz ? { t: this.idxToTime(i), p: ref.p } : { t: ref.t, p };
     }
     return { t: this.idxToTime(i), p };
   }
@@ -702,7 +712,7 @@ export class Chart {
   }
 
   private renderCrosshair(x: CanvasRenderingContext2D) {
-    const ms = this.mouse;
+    const ms = this.mouse && (this.snap ?? this.mouse);
     if (!ms || ms.x >= this.plotW || ms.y >= this.plotH) return;
     const i = Math.round(this.idx(ms.x));
     const cx = Math.round(this.X(i)) + 0.5, cy = Math.round(ms.y) + 0.5;
@@ -747,6 +757,7 @@ export class Chart {
     if (e.button !== 0 || !this.meta) return;
     const { x: mx, y: my } = this.pos(e);
     this.ov.setPointerCapture(e.pointerId);
+    this.shift = e.shiftKey;
     this.dirty = true;
 
     if (this.pickMode) {
@@ -771,7 +782,8 @@ export class Chart {
 
     const dp = this.draft ? this.paneOf(this.draft) : pane;
     if (this.tool && dp && !(dp.ind && (this.tool === "long" || this.tool === "short"))) {
-      const q = this.pt(dp, mx, my);
+      const n = this.draft?.pts.length ?? 0;
+      const q = this.pt(dp, mx, my, n >= 2 ? this.draft!.pts[n - 2] : undefined);
       if (!this.draft) {
         this.draft = { id: crypto.randomUUID(), type: this.tool, pts: [q], color: "#2962ff", width: 2 };
         if (dp.ind) this.draft.pane = dp.key;
@@ -816,10 +828,15 @@ export class Chart {
   private move = (e: PointerEvent) => {
     const { x: mx, y: my } = this.pos(e);
     this.mouse = { x: mx, y: my };
+    this.shift = e.shiftKey;
     this.dirty = true;
     const d = this.drag;
     const dpane = this.draft && this.paneOf(this.draft);
-    if (dpane) this.draft!.pts[this.draft!.pts.length - 1] = this.pt(dpane, mx, my);
+    if (dpane) {
+      const pts = this.draft!.pts;
+      pts[pts.length - 1] = this.pt(dpane, mx, my, pts[pts.length - 2]);
+    }
+    this.updateSnap(mx, my);
     if (!d) {
       this.ov.style.cursor = this.pickMode || this.tool ? "crosshair" : this.edgeAt(my) ? "row-resize" : mx >= this.plotW ? "ns-resize" : my >= this.plotH ? "ew-resize" : "default";
       return;
@@ -857,25 +874,41 @@ export class Chart {
         break;
       case "handle": {
         const m = this.paneOf(d.d);
-        if (m) D.moveHandle(d.d, d.i, this.pt(m, mx, my));
+        if (!m) break;
+        const P = d.d.pts, ls = d.d.type === "long" || d.d.type === "short";
+        D.moveHandle(d.d, d.i, this.pt(m, mx, my, P[d.i === 0 ? 1 : ls ? 0 : d.i - 1]));
+        this.updateSnap(mx, my);
         break;
       }
       case "move": {
         const m = this.paneOf(d.d);
         if (!m) break;
-        const di = Math.round(this.idx(mx) - this.idx(d.x0));
-        const dp = this.V(m, my) - this.V(m, d.y0);
+        // Shift moves along one axis only, whichever the mouse has moved further on.
+        const horiz = Math.abs(mx - d.x0) >= Math.abs(my - d.y0);
+        const di = this.shift && !horiz ? 0 : Math.round(this.idx(mx) - this.idx(d.x0));
+        const dp = this.shift && horiz ? 0 : this.V(m, my) - this.V(m, d.y0);
         d.d.pts = d.orig.map((p) => ({ t: this.idxToTime(Math.round(this.timeToIdx(p.t)) + di), p: p.p + dp }));
         break;
       }
     }
   };
 
+  /** Point the crosshair at the anchor being placed or dragged, so it shows the magnet/Shift snap. */
+  private updateSnap(mx: number, my: number) {
+    const d = this.drag;
+    let m: Pane | null | undefined = null, q: D.Pt | undefined;
+    if (this.draft) { m = this.paneOf(this.draft); q = this.draft.pts[this.draft.pts.length - 1]; }
+    else if (d?.kind === "handle") { m = this.paneOf(d.d); q = d.d.pts[d.i]; }
+    else if (this.tool && !d && mx < this.plotW) { m = this.paneAt(my); q = m ? this.pt(m, mx, my) : undefined; }
+    this.snap = m && q ? { x: this.X(this.timeToIdx(q.t)), y: this.Y(m, q.p) } : null;
+  }
+
   private up = (e: PointerEvent) => {
     this.ov.releasePointerCapture(e.pointerId);
     if (this.drag?.kind === "handle" || this.drag?.kind === "move") this.onDrawingsChange?.();
     if (this.drag?.kind === "resize") this.onHeightsChange?.();
     this.drag = null;
+    this.snap = null;
   };
 
   private wheel = (e: WheelEvent) => {
@@ -907,6 +940,7 @@ export class Chart {
   setTool(t: D.DType | null) {
     this.tool = t;
     this.draft = null;
+    this.snap = null;
     this.pickMode = false;
     this.dirty = true;
   }
@@ -929,6 +963,7 @@ export class Chart {
 
   cancel() {
     this.draft = null;
+    this.snap = null;
     this.tool = null;
     this.pickMode = false;
     this.select(null);
