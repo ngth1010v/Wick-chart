@@ -43,11 +43,26 @@ export default function App() {
   symRef.current = sym;
 
   const fail = useCallback((e: unknown) => { setError(String(e)); setPlaying(false); }, []);
+  // Undo history: JSON snapshots of the drawings, per symbol, in memory only.
+  const undo = useRef<{ stack: string[]; last: string }>({ stack: [], last: "[]" });
   const saveDrawings = useCallback(() => {
     const c = chart.current;
-    if (c && symRef.current) store.set("drawings:" + symRef.current, c.drawings);
+    if (!c || !symRef.current) return;
+    const now = JSON.stringify(c.drawings), u = undo.current;
+    if (now !== u.last) { u.stack.push(u.last); if (u.stack.length > 100) u.stack.shift(); u.last = now; }
+    store.set("drawings:" + symRef.current, c.drawings);
     bump((n) => n + 1);
   }, []);
+  const undoDrawings = () => {
+    const c = chart.current!, u = undo.current, prev = u.stack.pop();
+    if (prev === undefined || !symRef.current) return;
+    u.last = prev;
+    c.drawings = JSON.parse(prev);
+    c.select(null);
+    c.redraw();
+    store.set("drawings:" + symRef.current, c.drawings);
+    bump((n) => n + 1);
+  };
 
   // ---------------------------------------------------------------- setup
   useEffect(() => {
@@ -99,6 +114,7 @@ export default function App() {
       c.setData(o.meta, timeframe, o.tf_seconds, o.view.len, times, o.view);
       c.setInds(infos, d);
       c.drawings = store.get("drawings:" + name, []);
+      undo.current = { stack: [], last: JSON.stringify(c.drawings) };
       c.cancel();
       setInds(infos);
       setView(o.view);
@@ -180,7 +196,8 @@ export default function App() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, select, textarea")) return;
       const c = chart.current!;
-      if (e.key === "Delete" || e.key === "Backspace") c.deleteSelected();
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undoDrawings(); }
+      else if (e.key === "Delete" || e.key === "Backspace") c.deleteSelected();
       else if (e.key === "Escape") { c.cancel(); setTool(null); setPicking(false); }
       else if (replaying && e.key === "ArrowRight") { e.preventDefault(); run(e.shiftKey ? api.replayStepBar() : api.replayStep(1)); }
       else if (replaying && e.key === " ") { e.preventDefault(); setPlaying((p) => !p); }
