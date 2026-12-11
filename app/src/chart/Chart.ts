@@ -88,6 +88,8 @@ export class Chart {
   magnet = true;
   hidden = false;
   selected: D.Drawing | null = null;
+  /** Last style the user set per drawing type; new drawings of that type start with it (persisted by the UI). */
+  styles: Partial<Record<D.DType, { color: string; width: number }>> = {};
   private draft: D.Drawing | null = null;
   pickMode = false;
 
@@ -785,7 +787,7 @@ export class Chart {
       const n = this.draft?.pts.length ?? 0;
       const q = this.pt(dp, mx, my, n >= 2 ? this.draft!.pts[n - 2] : undefined);
       if (!this.draft) {
-        this.draft = { id: crypto.randomUUID(), type: this.tool, pts: [q], color: "#2962ff", width: 2 };
+        this.draft = { id: crypto.randomUUID(), type: this.tool, pts: [q], color: "#2962ff", width: 2, ...this.styles[this.tool] };
         if (dp.ind) this.draft.pane = dp.key;
       } else {
         this.draft.pts[this.draft.pts.length - 1] = q;

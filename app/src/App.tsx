@@ -71,6 +71,7 @@ export default function App() {
     c.onSelect = setSelected;
     c.onDrawingsChange = saveDrawings;
     c.heights = store.get("paneHeights", {});
+    c.styles = store.get("drawStyles", {});
     c.onHeightsChange = () => store.set("paneHeights", c.heights);
     c.onToolDone = () => setTool(null);
     c.onError = fail;
@@ -215,7 +216,12 @@ export default function App() {
   const editSel = (patch: Partial<Drawing>) => {
     if (!selected) return;
     Object.assign(selected, patch);
-    chart.current!.redraw();
+    const c = chart.current!;
+    if ("color" in patch || "width" in patch) {
+      c.styles[selected.type] = { color: selected.color, width: selected.width };
+      store.set("drawStyles", c.styles);
+    }
+    c.redraw();
     saveDrawings();
   };
 
