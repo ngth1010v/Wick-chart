@@ -61,7 +61,8 @@ impl Input {
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 /// Background: any finite value shades that bar's full column (pane height); NaN = no shade.
-pub enum Plot { Line, Histogram, Dots, Background }
+/// Connected: a line from each finite value straight to the next one, across NaN bars.
+pub enum Plot { Line, Histogram, Dots, Connected, Background }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Output {

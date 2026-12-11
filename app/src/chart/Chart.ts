@@ -479,6 +479,17 @@ export class Chart {
               pts[(j - ja) * 2 + 1] = isFinite(v) ? this.Y(p, v) : GAP;
             }
             r.polyline(pts, color, 1.5);
+          } else if (o.plot === "connected") {
+            // ponytail: neighbours are searched only inside the loaded window, so a segment whose
+            // other end is outside it is not drawn.
+            let a0 = ja - 1, b0 = jb;
+            while (a0 >= 0 && !isFinite(col[a0])) a0--;
+            while (b0 < w.count && !isFinite(col[b0])) b0++;
+            const pts: number[] = [];
+            for (let j = Math.max(a0, 0); j <= Math.min(b0, w.count - 1); j++) {
+              if (isFinite(col[j])) pts.push(this.X(w.from + j), this.Y(p, col[j]));
+            }
+            r.polyline(new Float32Array(pts), color, 1.5);
           } else {
             rb.clear();
             const neg: RGBA = [this.DOWN[0], this.DOWN[1], this.DOWN[2], 0.8];
