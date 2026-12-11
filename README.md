@@ -41,8 +41,9 @@ npx tauri dev
 | | |
 |---|---|
 | Pan / zoom | Drag the chart. Mouse wheel zooms. Drag the time axis to zoom. |
-| Price scale | Drag the price axis to scale it. Double-click the price axis to go back to auto. |
-| Drawing | Pick a tool on the left, then click the anchor points. Click a drawing to select it, drag it or its handles, and use the floating toolbar for color, width, lock, clone and delete. Del deletes the selection. Esc cancels. |
+| Price scale | Drag the price axis of any pane (main or indicator) to scale it. Double-click it to go back to auto. |
+| Indicator panes | Drag the border above an indicator pane to resize it. Heights are saved. |
+| Drawing | Pick a tool on the left, then click the anchor points. Drawings also work in indicator panes (all tools except Long/Short); they stay with that indicator type. Click a drawing to select it, drag it or its handles, and use the floating toolbar for color, width, lock, clone and delete. Del deletes the selection. Esc cancels. |
 | Replay | Click **Replay**, then click a bar. Play/Pause (Space), next M1 (→), next bar (Shift+→). Higher-timeframe bars form M1 by M1. |
 | Trading | Only in replay. Market buy/sell with optional SL/TP. Edit SL/TP in the position card. |
 
@@ -57,4 +58,4 @@ See [core/src/indicators/custom/README.md](core/src/indicators/custom/README.md)
 - The whole M1 file of the open symbol is held in RAM (about 650 MB for 10M bars).
 - Sim PnL uses the tick value saved at download time. Cross-currency pairs drift over long histories.
 - When SL and TP both fall inside one M1 bar, the simulator assumes the SL hit first.
-- Single chart only. Drawings live on the main pane only.
+- Single chart only.

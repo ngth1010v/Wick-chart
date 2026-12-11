@@ -7,7 +7,9 @@ export type DType =
   | "channel" | "fib" | "long" | "short" | "text" | "measure";
 
 export type Pt = { t: number; p: number };
-export type Drawing = { id: string; type: DType; pts: Pt[]; color: string; width: number; locked?: boolean; text?: string };
+export type Drawing = { id: string; type: DType; pts: Pt[]; color: string; width: number; locked?: boolean; text?: string;
+  /** Sub-pane key (indicator def id + "#" + index among same-def sub-panes); absent = main pane. */
+  pane?: string };
 
 export const TOOLS: { type: DType; icon: IconName; title: string }[] = [
   { type: "trend", icon: "line-segment", title: "Trend line" },
@@ -37,8 +39,8 @@ const UP = "#26a69a", DOWN = "#ef5350";
 export interface Coords {
   x(t: number): number;
   y(p: number): number;
-  /** Plot width, main pane top/height, and full height across panes. */
-  w: number; top: number; h: number; fullH: number;
+  /** Plot width, and top/height of the drawing's pane. */
+  w: number; top: number; h: number;
   fmt(p: number): string;
   bars(t0: number, t1: number): number;
 }
@@ -85,7 +87,7 @@ function segments(d: Drawing, c: Coords): [number, number, number, number][] {
     case "extended": return b ? [extend(a[0], a[1], b[0], b[1], c.w, true, true)] : [];
     case "hline": return [[0, a[1], c.w, a[1]]];
     case "hray": return [[a[0], a[1], c.w, a[1]]];
-    case "vline": return [[a[0], 0, a[0], c.fullH]];
+    case "vline": return [[a[0], c.top, a[0], c.top + c.h]];
     case "channel": {
       if (!b) return [];
       const segs: [number, number, number, number][] = [[a[0], a[1], b[0], b[1]]];

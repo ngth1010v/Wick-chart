@@ -19,13 +19,17 @@ const DASH = { dashed: [4, 4], dotted: [1, 3], solid: [] };
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 export type Ind = { info: IndInfo; def: IndMeta; col: number };
-type Pane = { y: number; h: number; ind: Ind | null; min: number; max: number; log: boolean };
+/** key: "main", or a sub-pane's indicator def id + "#" + index among sub-panes of that def. */
+type Pane = { key: string; y: number; h: number; ind: Ind | null; min: number; max: number; log: boolean };
+type Range = { min: number; max: number };
 type Drag =
-  | { kind: "pan"; x0: number; y0: number; right0: number; manual0: { min: number; max: number } | null }
-  | { kind: "pscale"; y0: number; min: number; max: number }
+  | { kind: "pan"; x0: number; y0: number; right0: number; key: string; manual0: Range | null }
+  | { kind: "pscale"; key: string; y0: number; min: number; max: number }
   | { kind: "tscale"; x0: number; barW0: number }
+  | { kind: "resize"; y0: number; above: string; below: string; ha0: number; hb0: number }
   | { kind: "handle"; d: D.Drawing; i: number }
   | { kind: "move"; d: D.Drawing; x0: number; y0: number; orig: D.Pt[] };
+const MIN_MAIN = 60, MIN_SUB = 30;
 
 const clamp = (v: number, a: number, b: number) => Math.max(a, Math.min(b, v));
 
@@ -74,7 +78,10 @@ export class Chart {
 
   right = 0;
   barW = 8;
-  manual: { min: number; max: number } | null = null;
+  /** Manual y ranges by pane key; a pane without one autoscales. */
+  manual: Record<string, Range> = {};
+  /** Sub-pane heights in px by pane key (persisted by the UI); a pane without one gets the default height. */
+  heights: Record<string, number> = {};
 
   drawings: D.Drawing[] = [];
   tool: D.DType | null = null;
@@ -97,7 +104,7 @@ export class Chart {
   private WDOWN = parseColor(DEFAULTS.wickDown);
 
   setSettings(s: Settings) {
-    if (s.scale !== this.s.scale) this.manual = null;
+    if (s.scale !== this.s.scale) delete this.manual.main;
     this.s = s;
     [this.UP, this.DOWN, this.WUP, this.WDOWN] = [s.up, s.down, s.wickUp, s.wickDown].map((c) => parseColor(c));
     this.dirty = true;
@@ -106,6 +113,7 @@ export class Chart {
   onPick?: (index: number) => void;
   onSelect?: (d: D.Drawing | null) => void;
   onDrawingsChange?: () => void;
+  onHeightsChange?: () => void;
   onToolDone?: () => void;
   onError?: (e: unknown) => void;
 
@@ -133,7 +141,8 @@ export class Chart {
     ov.addEventListener("pointerleave", () => { this.mouse = null; this.dirty = true; });
     ov.addEventListener("wheel", this.wheel, { passive: false });
     ov.addEventListener("dblclick", (e) => {
-      if (e.offsetX >= this.plotW) { this.manual = null; this.dirty = true; }
+      const p = this.paneAt(e.offsetY);
+      if (e.offsetX >= this.plotW && p) { delete this.manual[p.key]; this.dirty = true; }
     });
     const loop = () => {
       this.ensureData();
@@ -176,7 +185,7 @@ export class Chart {
     this.win = null;
     if (!keepView) {
       this.right = len - 1 + 8;
-      this.manual = null;
+      this.manual = {};
     }
     this.invalidate();
   }
@@ -263,13 +272,14 @@ export class Chart {
 
   private fmt = (p: number) => (this.meta ? p.toFixed(this.meta.digits) : p.toFixed(5));
 
-  private coords(): D.Coords {
-    const m = this.panes[0];
+  private paneOf(d: D.Drawing) { return this.panes.find((p) => p.key === (d.pane ?? "main")); }
+
+  private coords(m: Pane): D.Coords {
     return {
       x: (t) => this.X(this.timeToIdx(t)),
       y: (p) => this.Y(m, p),
-      w: this.plotW, top: m.y, h: m.h, fullH: m.h,
-      fmt: this.fmt,
+      w: this.plotW, top: m.y, h: m.h,
+      fmt: m.ind ? fmtAuto : this.fmt,
       bars: (t0, t1) => Math.round(Math.abs(this.timeToIdx(t1) - this.timeToIdx(t0))),
     };
   }
@@ -281,12 +291,11 @@ export class Chart {
     return { t: c[0][j], o: c[1][j], h: c[2][j], l: c[3][j], c: c[4][j], v: c[5][j], j };
   }
 
-  /** Mouse position to anchor point (bar-snapped time, optionally magnet-snapped price). */
-  private pt(mx: number, my: number): D.Pt {
-    const m = this.panes[0];
+  /** Mouse position to anchor point in pane m (bar-snapped time; price magnet-snapped on the main pane). */
+  private pt(m: Pane, mx: number, my: number): D.Pt {
     const i = Math.round(this.idx(mx));
     let p = this.V(m, my);
-    const b = this.magnet ? this.winBar(i) : null;
+    const b = this.magnet && !m.ind ? this.winBar(i) : null;
     if (b) {
       const best = [b.o, b.h, b.l, b.c].reduce((a, v) => (Math.abs(this.Y(m, v) - my) < Math.abs(this.Y(m, a) - my) ? v : a));
       if (Math.abs(this.Y(m, best) - my) < 14) p = best;
@@ -298,9 +307,15 @@ export class Chart {
 
   private layout() {
     const subs = this.inds.filter((i) => !i.def.overlay);
+    const seen: Record<string, number> = {};
+    const keys = subs.map((i) => `${i.def.id}#${(seen[i.def.id] = (seen[i.def.id] ?? -1) + 1)}`);
     const sh = subs.length ? Math.min(160, (this.plotH * 0.6) / subs.length) : 0;
-    const mainH = this.plotH - sh * subs.length;
-    this.panes = [{ y: 0, h: mainH, ind: null, min: 0, max: 1, log: false }, ...subs.map((ind, k) => ({ y: mainH + k * sh, h: sh, ind, min: 0, max: 1, log: false }))];
+    let hs = keys.map((k) => this.heights[k] ?? sh);
+    const total = hs.reduce((a, b) => a + b, 0), room = Math.max(0, this.plotH - MIN_MAIN);
+    if (total > room) hs = hs.map((h) => (h * room) / total);
+    let y = this.plotH - hs.reduce((a, b) => a + b, 0);
+    this.panes = [{ key: "main", y: 0, h: y, ind: null, min: 0, max: 1, log: false }];
+    subs.forEach((ind, k) => { this.panes.push({ key: keys[k], y, h: hs[k], ind, min: 0, max: 1, log: false }); y += hs[k]; });
 
     const w = this.win;
     const [a, b] = this.visibleRange();
@@ -326,11 +341,14 @@ export class Chart {
       const range = fh - fl || Math.abs(fh) * 0.01 || 1;
       p.min = this.Fi(p, fl - range * 0.08);
       p.max = this.Fi(p, fh + range * 0.08);
+      const mr = this.manual[p.key];
+      if (mr) { p.min = mr.min; p.max = mr.max; }
     }
-    if (this.manual) { this.panes[0].min = this.manual.min; this.panes[0].max = this.manual.max; }
   }
 
   private paneAt(y: number) { return this.panes.find((p) => y >= p.y && y < p.y + p.h) ?? null; }
+  /** Sub-pane whose top edge is within 4px of y. */
+  private edgeAt(y: number) { return this.panes.find((p, k) => k > 0 && Math.abs(y - p.y) <= 4) ?? null; }
 
   private priceTicks(p: Pane) {
     const out: number[] = [];
@@ -526,16 +544,16 @@ export class Chart {
     }
     x.setLineDash([]);
 
-    // trades + positions + drawings (main pane only)
-    x.save();
-    x.beginPath(); x.rect(0, m.y, plotW, m.h); x.clip();
-    this.renderSim(x);
-    if (!this.hidden) {
-      const c = this.coords();
-      for (const d of this.drawings) D.render(x, d, c, d === this.selected);
+    // trades + positions (main pane), drawings (each in its own pane)
+    for (const p of this.panes) {
+      x.save();
+      x.beginPath(); x.rect(0, p.y, plotW, p.h); x.clip();
+      if (p === m) this.renderSim(x);
+      const c = this.coords(p);
+      for (const d of this.hidden ? [] : this.drawings) if (this.paneOf(d) === p) D.render(x, d, c, d === this.selected);
+      if (this.draft && this.paneOf(this.draft) === p) D.render(x, this.draft, c, true);
+      x.restore();
     }
-    if (this.draft) D.render(x, this.draft, this.coords(), true);
-    x.restore();
 
     // axes
     const { bg, border, text } = this.s;
@@ -729,7 +747,6 @@ export class Chart {
     if (e.button !== 0 || !this.meta) return;
     const { x: mx, y: my } = this.pos(e);
     this.ov.setPointerCapture(e.pointerId);
-    const m = this.panes[0];
     this.dirty = true;
 
     if (this.pickMode) {
@@ -739,16 +756,25 @@ export class Chart {
       }
       return;
     }
+    const edge = !this.tool && !this.draft ? this.edgeAt(my) : null;
+    if (edge) {
+      const k = this.panes.indexOf(edge), above = this.panes[k - 1];
+      this.drag = { kind: "resize", y0: my, above: above.key, below: edge.key, ha0: above.h, hb0: edge.h };
+      return;
+    }
+    const pane = this.paneAt(my);
     if (mx >= this.plotW && my < this.plotH) {
-      if (this.paneAt(my) === m) this.drag = { kind: "pscale", y0: my, min: m.min, max: m.max };
+      if (pane) this.drag = { kind: "pscale", key: pane.key, y0: my, min: pane.min, max: pane.max };
       return;
     }
     if (my >= this.plotH) { this.drag = { kind: "tscale", x0: mx, barW0: this.barW }; return; }
 
-    if (this.tool && my >= m.y && my < m.y + m.h) {
-      const q = this.pt(mx, my);
+    const dp = this.draft ? this.paneOf(this.draft) : pane;
+    if (this.tool && dp && !(dp.ind && (this.tool === "long" || this.tool === "short"))) {
+      const q = this.pt(dp, mx, my);
       if (!this.draft) {
         this.draft = { id: crypto.randomUUID(), type: this.tool, pts: [q], color: "#2962ff", width: 2 };
+        if (dp.ind) this.draft.pane = dp.key;
       } else {
         this.draft.pts[this.draft.pts.length - 1] = q;
       }
@@ -768,10 +794,10 @@ export class Chart {
     }
 
     if (!this.hidden) {
-      const c = this.coords();
       for (let k = this.drawings.length - 1; k >= 0; k--) {
-        const d = this.drawings[k];
-        const h = D.hit(d, c, mx, my);
+        const d = this.drawings[k], p = this.paneOf(d);
+        if (!p || my < p.y || my >= p.y + p.h) continue;
+        const h = D.hit(d, this.coords(p), mx, my);
         if (h === null) continue;
         this.select(d);
         if (!d.locked) {
@@ -783,42 +809,60 @@ export class Chart {
       }
     }
     this.select(null);
-    this.drag = { kind: "pan", x0: mx, y0: my, right0: this.right, manual0: this.manual };
+    const key = pane?.key ?? "main";
+    this.drag = { kind: "pan", x0: mx, y0: my, right0: this.right, key, manual0: this.manual[key] ?? null };
   };
 
   private move = (e: PointerEvent) => {
     const { x: mx, y: my } = this.pos(e);
     this.mouse = { x: mx, y: my };
     this.dirty = true;
-    const d = this.drag, m = this.panes[0];
-    if (this.draft) this.draft.pts[this.draft.pts.length - 1] = this.pt(mx, my);
+    const d = this.drag;
+    const dpane = this.draft && this.paneOf(this.draft);
+    if (dpane) this.draft!.pts[this.draft!.pts.length - 1] = this.pt(dpane, mx, my);
     if (!d) {
-      this.ov.style.cursor = this.pickMode || this.tool ? "crosshair" : mx >= this.plotW ? "ns-resize" : my >= this.plotH ? "ew-resize" : "default";
+      this.ov.style.cursor = this.pickMode || this.tool ? "crosshair" : this.edgeAt(my) ? "row-resize" : mx >= this.plotW ? "ns-resize" : my >= this.plotH ? "ew-resize" : "default";
       return;
     }
+    const byKey = (k: string) => this.panes.find((p) => p.key === k);
     switch (d.kind) {
       case "pan": {
         this.right = this.clampRight(d.right0 - (mx - d.x0) / this.barW);
-        if (d.manual0) {
+        const m = byKey(d.key);
+        if (d.manual0 && m) {
           const lo = this.F(m, d.manual0.min), hi = this.F(m, d.manual0.max), dp = ((my - d.y0) / m.h) * (hi - lo);
-          this.manual = { min: this.Fi(m, lo + dp), max: this.Fi(m, hi + dp) };
+          this.manual[d.key] = { min: this.Fi(m, lo + dp), max: this.Fi(m, hi + dp) };
         }
         break;
       }
       case "pscale": {
+        const m = byKey(d.key);
+        if (!m) break;
         const f = Math.exp((my - d.y0) * 0.006);
         const lo = this.F(m, d.min), hi = this.F(m, d.max);
         const mid = (lo + hi) / 2, half = ((hi - lo) / 2) * f;
-        this.manual = { min: this.Fi(m, mid - half), max: this.Fi(m, mid + half) };
+        this.manual[d.key] = { min: this.Fi(m, mid - half), max: this.Fi(m, mid + half) };
+        break;
+      }
+      case "resize": {
+        // Moving the edge trades height between the two panes; the main pane just absorbs the change.
+        const minA = d.above === "main" ? MIN_MAIN : MIN_SUB;
+        const dy = clamp(my - d.y0, minA - d.ha0, d.hb0 - MIN_SUB);
+        this.heights[d.below] = d.hb0 - dy;
+        if (d.above !== "main") this.heights[d.above] = d.ha0 + dy;
         break;
       }
       case "tscale":
         this.barW = clamp(d.barW0 * Math.exp((mx - d.x0) * 0.01), 0.5, 80);
         break;
-      case "handle":
-        D.moveHandle(d.d, d.i, this.pt(mx, my));
+      case "handle": {
+        const m = this.paneOf(d.d);
+        if (m) D.moveHandle(d.d, d.i, this.pt(m, mx, my));
         break;
+      }
       case "move": {
+        const m = this.paneOf(d.d);
+        if (!m) break;
         const di = Math.round(this.idx(mx) - this.idx(d.x0));
         const dp = this.V(m, my) - this.V(m, d.y0);
         d.d.pts = d.orig.map((p) => ({ t: this.idxToTime(Math.round(this.timeToIdx(p.t)) + di), p: p.p + dp }));
@@ -830,6 +874,7 @@ export class Chart {
   private up = (e: PointerEvent) => {
     this.ov.releasePointerCapture(e.pointerId);
     if (this.drag?.kind === "handle" || this.drag?.kind === "move") this.onDrawingsChange?.();
+    if (this.drag?.kind === "resize") this.onHeightsChange?.();
     this.drag = null;
   };
 

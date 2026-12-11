@@ -55,6 +55,8 @@ export default function App() {
     chart.current = c;
     c.onSelect = setSelected;
     c.onDrawingsChange = saveDrawings;
+    c.heights = store.get("paneHeights", {});
+    c.onHeightsChange = () => store.set("paneHeights", c.heights);
     c.onToolDone = () => setTool(null);
     c.onError = fail;
     (async () => {
