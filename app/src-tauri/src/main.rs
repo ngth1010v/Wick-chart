@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use tauri::ipc::Response;
 use tauri::{AppHandle, Emitter, Manager, State};
 use wick_core::data::{load_m1, load_meta, SymbolMeta};
-use wick_core::engine::{Engine, IndInfo, View};
+use wick_core::engine::{Engine, IndInfo, IndShapes, View};
 use wick_core::indicator::Meta;
 use wick_core::indicators::registry;
 use wick_core::sim::Side;
@@ -166,6 +166,11 @@ fn window(s: State<AppState>, from: usize, to: usize) -> Res<Response> {
     with(&s, |e| Ok(Response::new(bytemuck::cast_slice(&e.window(from, to)).to_vec())))
 }
 
+#[tauri::command(async)]
+fn shapes(s: State<AppState>, from: usize, to: usize) -> Res<Vec<IndShapes>> {
+    with(&s, |e| Ok(e.shapes(from, to)))
+}
+
 #[tauri::command]
 fn indicator_defs() -> Vec<Meta> {
     registry().0.into_iter().map(|d| d.meta).collect()
@@ -227,7 +232,7 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
-            mt5_symbols, download, local_symbols, open_symbol, set_tf, times, window,
+            mt5_symbols, download, local_symbols, open_symbol, set_tf, times, window, shapes,
             indicator_defs, add_indicator, update_indicator, remove_indicator,
             replay_start, replay_step, replay_step_bar, replay_stop, order, modify_position, close_position
         ])

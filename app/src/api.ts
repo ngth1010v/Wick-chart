@@ -7,16 +7,19 @@ export type Input =
   | { kind: "int"; key: string; label: string; default: number; min: number; max: number }
   | { kind: "float"; key: string; label: string; default: number; min: number; max: number; step: number }
   | { kind: "bool"; key: string; label: string; default: boolean }
-  | { kind: "source"; key: string; label: string; default: (typeof SOURCES)[number] };
+  | { kind: "source"; key: string; label: string; default: (typeof SOURCES)[number] }
+  | { kind: "choice"; key: string; label: string; default: number; options: string[] };
 
 export type IndMeta = {
   id: string;
   name: string;
   overlay: boolean;
   inputs: Input[];
-  outputs: { key: string; label: string; plot: "line" | "histogram" | "dots" | "connected" | "background"; color: string }[];
+  outputs: { key: string; label: string; plot: "line" | "histogram" | "dots" | "connected" | "background" | "hidden"; color: string }[];
   levels: number[];
 };
+/** Indicator shape in price/time space: a line from (t0, p0) to (t1, p1), or a filled box with those corners. */
+export type Shape = { kind: "line" | "box"; t0: number; p0: number; t1: number; p1: number; color: string };
 export type IndInfo = { id: number; def: string; params: Record<string, number> };
 
 export type SymbolMeta = {
@@ -52,6 +55,7 @@ export const api = {
   setTf: (tf: string) => invoke<Opened>("set_tf", { tf }),
   times: async () => new Uint32Array(await invoke<ArrayBuffer>("times")),
   window: async (from: number, to: number) => decodeWindow(await invoke<ArrayBuffer>("window", { from, to })),
+  shapes: (from: number, to: number) => invoke<{ id: number; shapes: Shape[] }[]>("shapes", { from, to }),
   indicatorDefs: () => invoke<IndMeta[]>("indicator_defs"),
   addIndicator: (def: string, params: Record<string, number>) => invoke<IndInfo[]>("add_indicator", { def, params }),
   updateIndicator: (id: number, params: Record<string, number>) => invoke<IndInfo[]>("update_indicator", { id, params }),

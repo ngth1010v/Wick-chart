@@ -105,6 +105,12 @@ function InputField({ input, value, onChange }: { input: Input; value: number; o
           {SOURCES.map((s, i) => <option key={s} value={i}>{s}</option>)}
         </select>
       );
+    case "choice":
+      return (
+        <select value={value} onChange={(e) => onChange(+e.target.value)}>
+          {input.options.map((s, i) => <option key={s} value={i}>{s}</option>)}
+        </select>
+      );
     default:
       return <input type="number" value={value} min={input.min} max={input.max} step={input.kind === "float" ? input.step : 1}
         onChange={(e) => onChange(+e.target.value)} />;

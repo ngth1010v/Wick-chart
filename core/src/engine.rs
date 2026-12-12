@@ -1,6 +1,6 @@
 //! Chart engine: one symbol, one timeframe, indicators, replay and sim trading.
 use crate::data::{Bar, SymbolMeta};
-use crate::indicator::{DynIndicator, Params, Registry};
+use crate::indicator::{DynIndicator, Params, Registry, Shape};
 use crate::sim::{Side, Sim};
 use crate::tf::{resample, Tf};
 use serde::Serialize;
@@ -13,6 +13,8 @@ struct Ind {
     nout: usize,
     /// Row-major values for every closed bar: values[bar * nout + k].
     values: Vec<f64>,
+    /// Shapes after every closed bar.
+    shapes: Vec<Shape>,
     /// Streaming state after `state_at` closed bars (for the forming replay bar).
     state: Box<dyn DynIndicator>,
     state_at: usize,
@@ -23,6 +25,12 @@ pub struct IndInfo {
     pub id: u32,
     pub def: &'static str,
     pub params: HashMap<String, f64>,
+}
+
+#[derive(Serialize)]
+pub struct IndShapes {
+    pub id: u32,
+    pub shapes: Vec<Shape>,
 }
 
 #[derive(Serialize)]
@@ -121,11 +129,13 @@ impl Engine {
         let fresh = state.clone_box();
         let closed = if self.tf == Tf::Min(1) { &self.m1 } else { &self.bars };
         let mut values = vec![f64::NAN; closed.len() * nout];
-        for (b, out) in closed.iter().zip(values.chunks_mut(nout.max(1))) {
-            state.next(b, out);
+        for (k, b) in closed.iter().enumerate() {
+            state.next(b, &mut values[k * nout..(k + 1) * nout]);
         }
+        let mut shapes = vec![];
+        state.shapes(&mut shapes);
         let ind = &mut self.inds[i];
-        (ind.nout, ind.values, ind.state, ind.state_at) = (nout, values, fresh, 0);
+        (ind.nout, ind.values, ind.shapes, ind.state, ind.state_at) = (nout, values, shapes, fresh, 0);
     }
 
     pub fn add_indicator(&mut self, def_id: &str, raw: &HashMap<String, f64>) -> Result<u32, String> {
@@ -134,7 +144,7 @@ impl Engine {
         let id = self.next_id;
         self.next_id += 1;
         let state = (self.reg.0[def].make)(&params);
-        self.inds.push(Ind { id, def, params, nout: 0, values: vec![], state, state_at: 0 });
+        self.inds.push(Ind { id, def, params, nout: 0, values: vec![], shapes: vec![], state, state_at: 0 });
         self.compute(self.inds.len() - 1);
         Ok(id)
     }
@@ -154,23 +164,57 @@ impl Engine {
         self.inds.iter().map(|x| IndInfo { id: x.id, def: self.reg.0[x.def].meta.id, params: x.params.values().clone() }).collect()
     }
 
-    /// Values of indicator i on the forming replay bar `bar_i`.
-    fn partial_values(&mut self, i: usize, bar_i: usize) -> Vec<f64> {
-        let partial = self.bar(bar_i);
+    /// Move indicator i's streaming state to "after `n` closed bars".
+    fn advance(&mut self, i: usize, n: usize) {
         let closed = if self.tf == Tf::Min(1) { &self.m1 } else { &self.bars };
         let ind = &mut self.inds[i];
-        if ind.state_at > bar_i {
+        if ind.state_at > n {
             ind.state = (self.reg.0[ind.def].make)(&ind.params);
             ind.state_at = 0;
         }
         let mut scratch = vec![f64::NAN; ind.nout];
-        for b in &closed[ind.state_at..bar_i] {
+        for b in &closed[ind.state_at..n] {
             ind.state.next(b, &mut scratch);
         }
-        ind.state_at = bar_i;
-        let mut out = vec![f64::NAN; ind.nout];
-        ind.state.clone_box().next(&partial, &mut out);
+        ind.state_at = n;
+    }
+
+    /// Values of indicator i on the forming replay bar `bar_i`.
+    fn partial_values(&mut self, i: usize, bar_i: usize) -> Vec<f64> {
+        let partial = self.bar(bar_i);
+        self.advance(i, bar_i);
+        let mut out = vec![f64::NAN; self.inds[i].nout];
+        self.inds[i].state.clone_box().next(&partial, &mut out);
         out
+    }
+
+    /// Shapes of every indicator that touch the time span of bars from..to, as seen at the
+    /// visible bars (replay included).
+    pub fn shapes(&mut self, from: usize, to: usize) -> Vec<IndShapes> {
+        let len = self.len();
+        let (from, to) = (from.min(len), to.min(len));
+        if from >= to { return vec![]; }
+        let (ta, tb) = (self.closed()[from].time, self.closed()[to - 1].time);
+        let partial = self.is_partial(len - 1);
+        let mut res = vec![];
+        for i in 0..self.inds.len() {
+            let mut all = vec![];
+            if self.replay.is_none() {
+                all.extend_from_slice(&self.inds[i].shapes);
+            } else if partial {
+                let b = self.bar(len - 1);
+                self.advance(i, len - 1);
+                let mut st = self.inds[i].state.clone_box();
+                st.next(&b, &mut vec![f64::NAN; self.inds[i].nout]);
+                st.shapes(&mut all);
+            } else {
+                self.advance(i, len);
+                self.inds[i].state.shapes(&mut all);
+            }
+            all.retain(|s| s.t0.max(s.t1) >= ta && s.t0.min(s.t1) <= tb);
+            res.push(IndShapes { id: self.inds[i].id, shapes: all });
+        }
+        res
     }
 
     /// Columnar window for the renderer, as f64s:

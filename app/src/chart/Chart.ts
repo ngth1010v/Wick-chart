@@ -1,5 +1,5 @@
 // Chart: data window, view transform, panes, interaction. WebGL draws series; 2D canvases draw grid and overlay.
-import { api, IndInfo, IndMeta, SymbolMeta, View, Win } from "../api";
+import { api, IndInfo, IndMeta, Shape, SymbolMeta, View, Win } from "../api";
 import * as D from "./drawings";
 import { GAP, parseColor, RectBatch, Renderer, RGBA } from "./gl";
 
@@ -72,6 +72,8 @@ export class Chart {
   view: View | null = null;
 
   private win: Win | null = null;
+  /** Indicator shapes for the loaded window, by indicator id. */
+  private shapes = new Map<number, Shape[]>();
   private fetching = false;
   private stale = true;
   private gen = 0;
@@ -235,8 +237,14 @@ export class Chart {
     const req = ++this.gen;
     this.stale = false;
     this.fetching = true;
-    api.window(Math.max(0, a - span), b + span)
-      .then((win) => { if (req === this.gen) { this.win = win; this.dirty = true; } })
+    const [from, to] = [Math.max(0, a - span), b + span];
+    Promise.all([api.window(from, to), api.shapes(from, to)])
+      .then(([win, shapes]) => {
+        if (req !== this.gen) return;
+        this.win = win;
+        this.shapes = new Map(shapes.map((s) => [s.id, s.shapes]));
+        this.dirty = true;
+      })
       .catch((e) => this.onError?.(e))
       .finally(() => { this.fetching = false; });
   }
@@ -340,9 +348,9 @@ export class Chart {
         const cols: number[] = [];
         if (!p.ind) {
           for (let j = ja; j < jb; j++) { take(w.cols[2][j]); take(w.cols[3][j]); }
-          for (const i of this.inds) if (i.def.overlay) i.def.outputs.forEach((o, k) => { if (o.plot !== "background") cols.push(i.col + k); });
+          for (const i of this.inds) if (i.def.overlay) i.def.outputs.forEach((o, k) => { if (o.plot !== "background" && o.plot !== "hidden") cols.push(i.col + k); });
         } else {
-          p.ind.def.outputs.forEach((o, k) => { if (o.plot !== "background") cols.push(p.ind!.col + k); if (o.plot === "histogram") take(0); });
+          p.ind.def.outputs.forEach((o, k) => { if (o.plot !== "background" && o.plot !== "hidden") cols.push(p.ind!.col + k); if (o.plot === "histogram") take(0); });
           p.ind.def.levels.forEach(take);
         }
         for (const c of cols) for (let j = ja; j < jb; j++) take(w.cols[c][j]);
@@ -499,7 +507,7 @@ export class Chart {
       for (const ind of inds) {
         ind.def.outputs.forEach((o, k) => {
           const col = c[ind.col + k];
-          if (!col || o.plot === "background") return;
+          if (!col || o.plot === "background" || o.plot === "hidden") return;
           const color = parseColor(o.color);
           if (o.plot === "line") {
             const pts = new Float32Array((jb - ja) * 2);
@@ -560,6 +568,7 @@ export class Chart {
     for (const p of this.panes) {
       x.save();
       x.beginPath(); x.rect(0, p.y, plotW, p.h); x.clip();
+      this.renderShapes(x, p);
       if (p === m) this.renderSim(x);
       const c = this.coords(p);
       for (const d of this.hidden ? [] : this.drawings) if (this.paneOf(d) === p) D.render(x, d, c, d === this.selected);
@@ -618,6 +627,25 @@ export class Chart {
     x.fillStyle = "#fff";
     x.textAlign = "left";
     x.fillText(s, px + 6, y);
+  }
+
+  private renderShapes(x: CanvasRenderingContext2D, p: Pane) {
+    const inds = p.ind ? [p.ind] : this.inds.filter((i) => i.def.overlay);
+    x.lineWidth = 1;
+    for (const ind of inds) for (const s of this.shapes.get(ind.info.id) ?? []) {
+      const x0 = this.X(this.timeToIdx(s.t0)), x1 = this.X(this.timeToIdx(s.t1));
+      if (Math.max(x0, x1) < 0 || Math.min(x0, x1) > this.plotW) continue;
+      const y0 = this.Y(p, s.p0), y1 = this.Y(p, s.p1);
+      if (s.kind === "box") {
+        x.globalAlpha = 0.2;
+        x.fillStyle = s.color;
+        x.fillRect(Math.min(x0, x1), Math.min(y0, y1), Math.max(1, Math.abs(x1 - x0)), Math.abs(y1 - y0));
+        x.globalAlpha = 1;
+      } else {
+        x.strokeStyle = s.color;
+        x.beginPath(); x.moveTo(x0, y0); x.lineTo(x1, y1); x.stroke();
+      }
+    }
   }
 
   private renderSim(x: CanvasRenderingContext2D) {
@@ -680,7 +708,11 @@ export class Chart {
         put(`V ${fmtAuto(b.v)}`, TEXT);
       }
     }
-    const values = (ind: Ind) => ind.def.outputs.map((_, k) => (b ? fmtAuto(this.win!.cols[ind.col + k]?.[b.j] ?? NaN) : ""));
+    const hidden = (o: IndMeta["outputs"][number], v: number) => `${o.label} ${fmtAuto(v)}`;
+    const values = (ind: Ind) => ind.def.outputs.map((o, k) => {
+      const v = b ? this.win!.cols[ind.col + k]?.[b.j] ?? NaN : NaN;
+      return o.plot === "hidden" ? hidden(o, v) : b ? fmtAuto(v) : "";
+    });
     const params = (ind: Ind) => ind.def.inputs.filter((i) => i.kind === "int" || i.kind === "float").map((i) => ind.info.params[i.key]).join(" ");
     if (!this.s.indLegend) return;
     for (const ind of this.inds.filter((i) => i.def.overlay)) {
@@ -692,7 +724,7 @@ export class Chart {
       cx += x.measureText(head).width + 8;
       ind.def.outputs.forEach((o, k) => {
         const v = b ? this.win!.cols[ind.col + k]?.[b.j] : NaN;
-        const s = v !== undefined && isFinite(v) ? this.fmt(v) : "—";
+        const s = o.plot === "hidden" ? hidden(o, v ?? NaN) : v !== undefined && isFinite(v) ? this.fmt(v) : "—";
         x.fillStyle = o.color;
         x.fillText(s, cx, y);
         cx += x.measureText(s).width + 8;

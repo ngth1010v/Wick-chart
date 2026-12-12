@@ -32,12 +32,15 @@ pub enum Input {
     Float { key: &'static str, label: &'static str, default: f64, min: f64, max: f64, step: f64 },
     Bool { key: &'static str, label: &'static str, default: bool },
     Source { key: &'static str, label: &'static str, default: Source },
+    /// Dropdown. The value is the index of the chosen option.
+    Choice { key: &'static str, label: &'static str, default: usize, options: &'static [&'static str] },
 }
 
 impl Input {
     pub fn key(&self) -> &'static str {
         match self {
-            Input::Int { key, .. } | Input::Float { key, .. } | Input::Bool { key, .. } | Input::Source { key, .. } => key,
+            Input::Int { key, .. } | Input::Float { key, .. } | Input::Bool { key, .. } | Input::Source { key, .. }
+            | Input::Choice { key, .. } => key,
         }
     }
     fn default_value(&self) -> f64 {
@@ -46,6 +49,7 @@ impl Input {
             Input::Float { default, .. } => *default,
             Input::Bool { default, .. } => *default as u8 as f64,
             Input::Source { default, .. } => Source::ALL.iter().position(|s| s == default).unwrap() as f64,
+            Input::Choice { default, .. } => *default as f64,
         }
     }
     fn clamp(&self, v: f64) -> f64 {
@@ -54,6 +58,7 @@ impl Input {
             Input::Float { min, max, .. } => v.clamp(*min, *max),
             Input::Bool { .. } => (v != 0.0) as u8 as f64,
             Input::Source { .. } => v.round().clamp(0.0, (Source::ALL.len() - 1) as f64),
+            Input::Choice { options, .. } => v.round().clamp(0.0, (options.len() - 1) as f64),
         }
     }
 }
@@ -62,7 +67,8 @@ impl Input {
 #[serde(rename_all = "lowercase")]
 /// Background: any finite value shades that bar's full column (pane height); NaN = no shade.
 /// Connected: a line from each finite value straight to the next one, across NaN bars.
-pub enum Plot { Line, Histogram, Dots, Connected, Background }
+/// Hidden: not drawn, only shown in the legend as "label value" (e.g. a running statistic).
+pub enum Plot { Line, Histogram, Dots, Connected, Background, Hidden }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Output {
@@ -70,6 +76,24 @@ pub struct Output {
     pub label: &'static str,
     pub plot: Plot,
     /// CSS color, e.g. "#2962ff".
+    pub color: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeKind { Line, Box }
+
+/// A free shape in price/time space, drawn in the indicator's pane.
+/// Line: from (t0, p0) to (t1, p1). Box: filled rectangle with those corners.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq)]
+pub struct Shape {
+    pub kind: ShapeKind,
+    /// Bar times (UTC epoch seconds).
+    pub t0: i64,
+    pub p0: f64,
+    pub t1: i64,
+    pub p1: f64,
+    /// CSS color. Boxes are filled with it at low opacity.
     pub color: &'static str,
 }
 
@@ -103,6 +127,8 @@ impl Params {
     pub fn int(&self, key: &str) -> usize { self.float(key).max(0.0) as usize }
     pub fn bool(&self, key: &str) -> bool { self.float(key) != 0.0 }
     pub fn source(&self, key: &str) -> Source { Source::ALL[self.float(key) as usize] }
+    /// Index of the chosen option of a Choice input.
+    pub fn choice(&self, key: &str) -> usize { self.int(key) }
     pub fn values(&self) -> &HashMap<String, f64> { &self.0 }
 }
 
@@ -116,16 +142,20 @@ pub trait Indicator: Clone + Send + 'static {
     fn meta() -> Meta;
     fn new(p: &Params) -> Self;
     fn next(&mut self, bar: &Bar, out: &mut [f64]);
+    /// Shapes to draw for the bars seen so far (optional). Called after `next`, not per bar.
+    fn shapes(&self, _out: &mut Vec<Shape>) {}
 }
 
 /// Object-safe wrapper used by the engine.
 pub trait DynIndicator: Send {
     fn next(&mut self, bar: &Bar, out: &mut [f64]);
+    fn shapes(&self, out: &mut Vec<Shape>);
     fn clone_box(&self) -> Box<dyn DynIndicator>;
 }
 
 impl<T: Indicator> DynIndicator for T {
     fn next(&mut self, bar: &Bar, out: &mut [f64]) { Indicator::next(self, bar, out) }
+    fn shapes(&self, out: &mut Vec<Shape>) { Indicator::shapes(self, out) }
     fn clone_box(&self) -> Box<dyn DynIndicator> { Box::new(self.clone()) }
 }
 

@@ -20,9 +20,10 @@ pub trait Indicator: Clone + Send + 'static {
 
 - `Meta.id`: must be unique. Prefix your own ids with `custom.`.
 - `Meta.overlay`: `true` draws on the price chart. `false` draws in a new pane below the chart.
-- `Meta.inputs`: generates the settings dialog. Read the values in `new` with `p.int("key")`, `p.float(..)`, `p.bool(..)` and `p.source(..)`.
-- `Meta.outputs`: one entry per plotted series. `Plot::Connected` draws straight segments from one finite value to the next, across NaN bars. `Plot::Background` shades the whole bar column (any finite value) and does not affect the price scale. `next` must write exactly one value per output, in the same order. Write `f64::NAN` for "nothing on this bar".
+- `Meta.inputs`: generates the settings dialog. Read the values in `new` with `p.int("key")`, `p.float(..)`, `p.bool(..)`, `p.source(..)` and `p.choice(..)` (index of the option picked in an `Input::Choice` dropdown).
+- `Meta.outputs`: one entry per plotted series. `Plot::Connected` draws straight segments from one finite value to the next, across NaN bars. `Plot::Background` shades the whole bar column (any finite value) and does not affect the price scale. `Plot::Hidden` is not drawn and only shows "label value" in the legend. `next` must write exactly one value per output, in the same order. Write `f64::NAN` for "nothing on this bar".
 - `Meta.levels`: horizontal guide lines, for example `vec![70.0, 30.0]`.
+- `shapes` (optional trait method): push `Shape`s (a line, or a filled box) in price/time space for the bars seen so far. The engine calls it after the last visible bar, so in replay it only shows what was known then. An indicator that only draws shapes can have no outputs.
 - `Bar`: has `time` (UTC, epoch seconds), `open`, `high`, `low`, `close`, `tick_volume`, `real_volume` and `spread`. `volume()` returns the volume to use.
 
 ## Rules
