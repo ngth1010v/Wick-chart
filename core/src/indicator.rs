@@ -146,17 +146,42 @@ pub trait Indicator: Clone + Send + 'static {
     fn shapes(&self, _out: &mut Vec<Shape>) {}
 }
 
+/// Run `f`, turning a panic into an error message.
+pub(crate) fn catch<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|e| {
+        e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or("panic".into())
+    })
+}
+
 /// Object-safe wrapper used by the engine.
 pub trait DynIndicator: Send {
     fn next(&mut self, bar: &Bar, out: &mut [f64]);
     fn shapes(&self, out: &mut Vec<Shape>);
     fn clone_box(&self) -> Box<dyn DynIndicator>;
+    /// Panic message, if the indicator panicked.
+    fn error(&self) -> Option<&str>;
 }
 
-impl<T: Indicator> DynIndicator for T {
-    fn next(&mut self, bar: &Bar, out: &mut [f64]) { Indicator::next(self, bar, out) }
-    fn shapes(&self, out: &mut Vec<Shape>) { Indicator::shapes(self, out) }
+/// After a panic the indicator is replaced by its message and draws nothing. The panic must be
+/// caught here: it cannot unwind out of a hot loaded DLL into the app.
+#[derive(Clone)]
+struct Guard<T>(Result<T, String>);
+
+impl<T: Indicator> DynIndicator for Guard<T> {
+    fn next(&mut self, bar: &Bar, out: &mut [f64]) {
+        if let Ok(ind) = &mut self.0 {
+            match catch(|| ind.next(bar, out)) {
+                Ok(()) => return,
+                Err(e) => self.0 = Err(e),
+            }
+        }
+        out.fill(f64::NAN);
+    }
+    fn shapes(&self, out: &mut Vec<Shape>) {
+        if let Ok(ind) = &self.0 { catch(|| ind.shapes(out)).ok(); }
+    }
     fn clone_box(&self) -> Box<dyn DynIndicator> { Box::new(self.clone()) }
+    fn error(&self) -> Option<&str> { self.0.as_ref().err().map(|e| e.as_str()) }
 }
 
 pub struct Def {
@@ -171,7 +196,7 @@ impl Registry {
     pub fn add<T: Indicator>(&mut self) {
         let meta = T::meta();
         assert!(self.get(meta.id).is_none(), "duplicate indicator id '{}'", meta.id);
-        self.0.push(Def { meta, make: |p| Box::new(T::new(p)) });
+        self.0.push(Def { meta, make: |p| Box::new(Guard(catch(|| T::new(p)))) });
     }
     pub fn get(&self, id: &str) -> Option<&Def> {
         self.0.iter().find(|d| d.meta.id == id)

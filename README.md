@@ -51,7 +51,7 @@ Drawings are stored per symbol, and indicators are saved between sessions.
 
 ## Custom indicators
 
-See [core/src/indicators/custom/README.md](core/src/indicators/custom/README.md). In short: put a `.rs` file in `core/src/indicators/custom/`, implement the `Indicator` trait, and rebuild.
+See [core/src/indicators/custom/README.md](core/src/indicators/custom/README.md). In short: put a `.rs` file in `core/src/indicators/custom/`, implement the `Indicator` trait, and the running app builds and loads it by itself.
 
 ## Known limits (v0.0.0)
 

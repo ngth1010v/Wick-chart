@@ -21,6 +21,19 @@ pub fn registry() -> Registry {
     r
 }
 
+/// `registry()`, with a panic (e.g. a duplicate id) turned into an error. Exported so the app can
+/// hot load this crate as a DLL.
+#[no_mangle]
+pub fn wick_registry() -> Result<Registry, String> {
+    catch(registry)
+}
+
+/// Must match between the app and a hot loaded DLL before `wick_registry` may be called.
+#[no_mangle]
+pub extern "C" fn wick_abi() -> u64 {
+    env!("WICK_ABI").parse().unwrap()
+}
+
 mod custom {
     include!(concat!(env!("OUT_DIR"), "/custom_indicators.rs"));
 }

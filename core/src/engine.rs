@@ -15,16 +15,19 @@ struct Ind {
     values: Vec<f64>,
     /// Shapes after every closed bar.
     shapes: Vec<Shape>,
+    /// Panic message of the last compute.
+    error: Option<String>,
     /// Streaming state after `state_at` closed bars (for the forming replay bar).
     state: Box<dyn DynIndicator>,
     state_at: usize,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct IndInfo {
     pub id: u32,
     pub def: &'static str,
     pub params: HashMap<String, f64>,
+    pub error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -134,8 +137,23 @@ impl Engine {
         }
         let mut shapes = vec![];
         state.shapes(&mut shapes);
+        let error = state.error().map(str::to_string);
         let ind = &mut self.inds[i];
+        ind.error = error;
         (ind.nout, ind.values, ind.shapes, ind.state, ind.state_at) = (nout, values, shapes, fresh, 0);
+    }
+
+    /// Swap in a new set of indicators (hot reload) and recompute. Keeps replay and trades.
+    /// Active indicators are matched by id; those no longer defined are removed.
+    pub fn set_registry(&mut self, reg: Registry) {
+        let old = std::mem::replace(&mut self.reg, reg);
+        self.inds.retain_mut(|x| {
+            let Some(def) = self.reg.0.iter().position(|d| d.meta.id == old.0[x.def].meta.id) else { return false };
+            x.def = def;
+            x.params = Params::new(&self.reg.0[def].meta, x.params.values());
+            true
+        });
+        for i in 0..self.inds.len() { self.compute(i); }
     }
 
     pub fn add_indicator(&mut self, def_id: &str, raw: &HashMap<String, f64>) -> Result<u32, String> {
@@ -144,7 +162,7 @@ impl Engine {
         let id = self.next_id;
         self.next_id += 1;
         let state = (self.reg.0[def].make)(&params);
-        self.inds.push(Ind { id, def, params, nout: 0, values: vec![], shapes: vec![], state, state_at: 0 });
+        self.inds.push(Ind { id, def, params, nout: 0, values: vec![], shapes: vec![], error: None, state, state_at: 0 });
         self.compute(self.inds.len() - 1);
         Ok(id)
     }
@@ -161,7 +179,7 @@ impl Engine {
     }
 
     pub fn indicators(&self) -> Vec<IndInfo> {
-        self.inds.iter().map(|x| IndInfo { id: x.id, def: self.reg.0[x.def].meta.id, params: x.params.values().clone() }).collect()
+        self.inds.iter().map(|x| IndInfo { id: x.id, def: self.reg.0[x.def].meta.id, params: x.params.values().clone(), error: x.error.clone() }).collect()
     }
 
     /// Move indicator i's streaming state to "after `n` closed bars".
@@ -324,6 +342,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::indicator::{Input, Meta, Output, Plot};
     use crate::indicators::registry;
 
     fn m1(n: usize) -> Vec<Bar> {
@@ -360,6 +379,43 @@ mod tests {
         e.remove_indicator(id);
         e.replay_stop();
         assert_eq!(e.len(), 20);
+    }
+
+    #[derive(Clone)]
+    struct Two(bool);
+    impl crate::indicator::Indicator for Two {
+        fn meta() -> Meta {
+            let out = |key| Output { key, label: key, plot: Plot::Line, color: "#fff" };
+            Meta { id: "ema", name: "t", overlay: true, inputs: vec![Input::Bool { key: "boom", label: "", default: false }],
+                   outputs: vec![out("a"), out("b")], levels: vec![] }
+        }
+        fn new(p: &Params) -> Self { Two(p.bool("boom")) }
+        fn next(&mut self, _: &Bar, out: &mut [f64]) {
+            assert!(!self.0, "boom");
+            out.fill(7.0);
+        }
+    }
+
+    #[test]
+    fn hot_reload_keeps_replay_and_survives_panics() {
+        let mut e = Engine::new(registry(), SymbolMeta::default(), m1(100), Tf::Min(5));
+        e.add_indicator("sma", &HashMap::new()).unwrap();
+        let id = e.add_indicator("ema", &HashMap::new()).unwrap();
+        e.replay_start(9, 1000.0);
+        e.replay_step(2);
+
+        let mut reg = Registry::default();
+        reg.add::<Two>();
+        e.set_registry(reg); // "sma" is gone, "ema" now has 2 outputs and other inputs
+        let infos = e.indicators();
+        assert_eq!((infos.len(), infos[0].id, infos[0].params.len()), (1, id, 1));
+        assert_eq!((e.len(), e.view().sim.is_some()), (11, true));
+        let w = e.window(0, 11);
+        assert_eq!((w[3], *w.last().unwrap()), (8.0, 7.0));
+
+        e.update_indicator(id, &HashMap::from([("boom".into(), 1.0)])).unwrap();
+        assert_eq!(e.indicators()[0].error.as_deref(), Some("boom"));
+        assert!(e.window(0, 11).last().unwrap().is_nan());
     }
 
     #[test]

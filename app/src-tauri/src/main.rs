@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod hot;
+
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -12,7 +14,6 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use wick_core::data::{load_m1, load_meta, SymbolMeta};
 use wick_core::engine::{Engine, IndInfo, IndShapes, View};
 use wick_core::indicator::Meta;
-use wick_core::indicators::registry;
 use wick_core::sim::Side;
 use wick_core::tf::Tf;
 
@@ -145,7 +146,7 @@ fn open_symbol(app: AppHandle, s: State<AppState>, name: String, tf: String) -> 
             e.load(meta, m1);
             if e.tf() != tf { e.set_tf(tf); }
         }
-        None => *g = Some(Engine::new(registry(), meta, m1, tf)),
+        None => *g = Some(Engine::new(hot::registry()?, meta, m1, tf)),
     }
     Ok(opened(g.as_ref().unwrap()))
 }
@@ -172,8 +173,13 @@ fn shapes(s: State<AppState>, from: usize, to: usize) -> Res<Vec<IndShapes>> {
 }
 
 #[tauri::command]
-fn indicator_defs() -> Vec<Meta> {
-    registry().0.into_iter().map(|d| d.meta).collect()
+fn indicator_defs() -> Res<Vec<Meta>> { hot::defs() }
+
+/// Called by the UI once it listens for "indicators" events. `tauri dev` already rebuilds by itself.
+#[tauri::command]
+fn watch_indicators(app: AppHandle) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if !cfg!(debug_assertions) { ONCE.call_once(|| hot::watch(app)); }
 }
 
 #[tauri::command(async)]
@@ -233,7 +239,7 @@ fn main() {
         .manage(AppState(Mutex::new(None)))
         .invoke_handler(tauri::generate_handler![
             mt5_symbols, download, local_symbols, open_symbol, set_tf, times, window, shapes,
-            indicator_defs, add_indicator, update_indicator, remove_indicator,
+            indicator_defs, watch_indicators, add_indicator, update_indicator, remove_indicator,
             replay_start, replay_step, replay_step_bar, replay_stop, order, modify_position, close_position
         ])
         .run(tauri::generate_context!())

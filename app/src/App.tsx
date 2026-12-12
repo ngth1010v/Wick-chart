@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, IndInfo, IndMeta, LocalSymbol, Side, View } from "./api";
+import { api, HotEvent, IndInfo, IndMeta, LocalSymbol, Side, View } from "./api";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { Chart, DEFAULTS, Settings } from "./chart/Chart";
 import { Drawing, DType, TOOLS } from "./chart/drawings";
@@ -20,6 +20,7 @@ export default function App() {
   const chart = useRef<Chart | null>(null);
   const [local, setLocal] = useState<LocalSymbol[]>([]);
   const [defs, setDefs] = useState<IndMeta[]>([]);
+  const defsRef = useRef(defs); // always current, also inside async code that a hot reload overtakes
   const [sym, setSym] = useState<string | null>(null);
   const [tf, setTf] = useState(store.get("tf", "H1"));
   const [inds, setInds] = useState<IndInfo[]>([]);
@@ -37,6 +38,7 @@ export default function App() {
   const [speed, setSpeed] = useState(store.get("speed", 10));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
+  const [hot, setHot] = useState(""); // hot reload status
   const symRef = useRef<string | null>(null);
   const tfSwitch = useRef(0); // bumped by each timeframe switch: replay steps started before it are dropped
   const switching = useRef(false);
@@ -77,13 +79,15 @@ export default function App() {
     c.onError = fail;
     (async () => {
       try {
+        await api.onHotReload((e) => { onHot(e).catch(fail); });
         const [l, d] = await Promise.all([api.localSymbols(), api.indicatorDefs()]);
         setLocal(l);
-        setDefs(d);
+        setDefs(defsRef.current = d);
         const last = store.get<string | null>("symbol", null);
         const start = l.find((s) => s.name === last)?.name ?? l[0]?.name;
-        if (start) await open(start, tf, d, true);
+        if (start) await open(start, tf, true);
         else setDialog("symbols");
+        await api.watchIndicators();
       } catch (e) { fail(e); }
     })();
     return () => c.destroy();
@@ -99,7 +103,7 @@ export default function App() {
     getCurrentWebview().setZoom(settings.uiZoom).catch(fail);
   }, [settings, fail]);
 
-  const open = async (name: string, timeframe: string, d = defs, first = false) => {
+  const open = async (name: string, timeframe: string, first = false) => {
     const c = chart.current!;
     setBusy(`Loading ${name}…`);
     try {
@@ -107,17 +111,14 @@ export default function App() {
       const o = await api.openSymbol(name, timeframe);
       let infos = o.indicators;
       if (first && !infos.length) {
-        for (const s of store.get<{ def: string; params: Record<string, number> }[]>("indicators", [])) {
-          infos = await api.addIndicator(s.def, s.params).catch(() => infos);
-        }
+        infos = await restoreInds(infos);
       }
       const times = await api.times();
       c.setData(o.meta, timeframe, o.tf_seconds, o.view.len, times, o.view);
-      c.setInds(infos, d);
+      showInds(infos);
       c.drawings = store.get("drawings:" + name, []);
       undo.current = { stack: [], last: JSON.stringify(c.drawings) };
       c.cancel();
-      setInds(infos);
       setView(o.view);
       setDigits(o.meta.digits);
       setSym(name);
@@ -142,7 +143,7 @@ export default function App() {
       const times = await api.times();
       c.setData(o.meta, t, o.tf_seconds, o.view.len, times, o.view, true);
       c.right = (atEnd ? c.len - 1 : c.timeToIdx(anchor)) + off;
-      c.setInds(o.indicators, defs);
+      showInds(o.indicators);
       setView(o.view);
       setTf(t);
       store.set("tf", t);
@@ -151,9 +152,33 @@ export default function App() {
     setBusy("");
   };
 
-  const applyInds = (infos: IndInfo[]) => {
+  const showInds = (infos: IndInfo[]) => {
     setInds(infos);
-    chart.current!.setInds(infos, defs);
+    chart.current!.setInds(infos, defsRef.current);
+    const bad = infos.filter((i) => i.error);
+    if (bad.length) setError(bad.map((i) => `${i.def} crashed: ${i.error}`).join("\n"));
+  };
+  /** Add the saved indicators that are not on the chart. */
+  const restoreInds = async (infos: IndInfo[]) => {
+    const have = new Set(infos.map((i) => i.def));
+    for (const s of store.get<{ def: string; params: Record<string, number> }[]>("indicators", [])) {
+      if (!have.has(s.def)) infos = await api.addIndicator(s.def, s.params).catch(() => infos);
+    }
+    return infos;
+  };
+  const onHot = async (e: HotEvent) => {
+    if (e.state === "building") return setHot("Building indicators…");
+    setHot("");
+    if (e.state === "error") return setError(e.msg);
+    setError("");
+    setDefs(defsRef.current = e.defs);
+    showInds(e.indicators);
+    // An indicator that was missing from the previous build may be back.
+    if (symRef.current) showInds(await restoreInds(e.indicators));
+  };
+
+  const applyInds = (infos: IndInfo[]) => {
+    showInds(infos);
     store.set("indicators", infos.map((i) => ({ def: i.def, params: i.params })));
   };
 
@@ -242,7 +267,7 @@ export default function App() {
           {replaying ? "Exit replay" : picking ? "Pick a bar…" : "Replay"}
         </button>
         <span className="grow" />
-        {busy && <span className="muted">{busy}</span>}
+        {(busy || hot) && <span className="muted">{busy || hot}</span>}
         <span className="muted small">v0.0.0-beta</span>
         <button onClick={() => setDialog("settings")} title="Settings" aria-label="Settings"><Icon name="gear-six" /></button>
       </header>
@@ -300,7 +325,7 @@ export default function App() {
       {dialog === "symbols" && (
         <SymbolDialog local={local} onClose={() => setDialog(null)}
           onChanged={() => api.localSymbols().then(setLocal)}
-          onOpen={(s) => { setDialog(null); open(s, tf, defs, !sym); }} />
+          onOpen={(s) => { setDialog(null); open(s, tf, !sym); }} />
       )}
       {dialog === "settings" && (
         <SettingsDialog value={settings} onChange={setSettings} onClose={() => setDialog(null)} />

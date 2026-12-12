@@ -1,6 +1,11 @@
 # Custom indicators
 
-Drop a `.rs` file in this folder and rebuild (`build.bat`, or `npm run tauri dev` in `app/`).
+Drop a `.rs` file in this folder. A running `WickChart.exe` notices it, builds it in the background and loads it within seconds. The chart, the replay and open positions stay as they are. Edits and deletions work the same way, and so do changes to `ta.rs` and the built-ins.
+
+- The exe must have been built on this machine, with the source still in the same place.
+- Build errors and panics show up in the app. The previous version stays loaded when a build fails.
+- Changes to the framework or the app itself (`indicator.rs`, `engine.rs`, the UI) still need `build.bat`.
+
 `core/build.rs` picks up every file here. There is no list to edit.
 
 Each file must define `pub fn register(r: &mut Registry)`. That function calls `r.add::<YourType>()` for each indicator in the file.

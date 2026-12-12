@@ -1,7 +1,8 @@
 //! Generates the module list for src/indicators/custom/*.rs and src/indicators/private/*.rs.
 //! private/ is gitignored (local-only indicators) and may not exist.
 //! Each file must define `pub fn register(r: &mut Registry)`.
-use std::{env, fs, path::Path};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{env, fs, path::Path, process::Command};
 
 fn main() {
     let root = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("src/indicators");
@@ -19,6 +20,18 @@ fn main() {
             calls += &format!("    {name}::register(r);\n");
         }
     }
+
+    // Fingerprint of everything that decides the layout of types shared with a hot loaded DLL
+    // (app/src-tauri/src/hot.rs): the compiler and the files that define those types.
+    let mut h = DefaultHasher::new();
+    Command::new(env::var("RUSTC").unwrap()).arg("-vV").output().unwrap().stdout.hash(&mut h);
+    for f in ["indicator.rs", "data.rs"] {
+        let p = root.join("..").join(f);
+        println!("cargo:rerun-if-changed={}", p.display());
+        fs::read_to_string(&p).unwrap().replace('\r', "").hash(&mut h);
+    }
+    println!("cargo:rustc-env=WICK_ABI={}", h.finish());
+
     let code = format!("{mods}\npub fn register(r: &mut crate::indicator::Registry) {{\n    let _ = &r;\n{calls}}}\n");
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("custom_indicators.rs"), code).unwrap();
 }

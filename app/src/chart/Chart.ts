@@ -227,11 +227,13 @@ export class Chart {
     return [Math.max(0, Math.floor(this.right - n) - 1), Math.min(this.len, Math.ceil(this.right) + 2)];
   }
 
+  private ncols() { return 6 + this.inds.reduce((s, i) => s + i.def.outputs.length, 0); }
+
   private ensureData() {
     if (!this.meta || this.fetching || !this.len) return;
     const [a, b] = this.visibleRange();
     const w = this.win;
-    const covered = w && w.from <= a && w.from + w.count >= b && w.cols.length === 6 + this.inds.reduce((s, i) => s + i.def.outputs.length, 0);
+    const covered = w && w.from <= a && w.from + w.count >= b && w.cols.length === this.ncols();
     if (covered && !this.stale) return;
     const span = Math.max(200, b - a);
     const req = ++this.gen;
@@ -241,9 +243,10 @@ export class Chart {
     Promise.all([api.window(from, to), api.shapes(from, to)])
       .then(([win, shapes]) => {
         if (req !== this.gen) return;
+        this.dirty = true;
+        if (win.cols.length !== this.ncols()) return; // indicators changed in between: fetch again
         this.win = win;
         this.shapes = new Map(shapes.map((s) => [s.id, s.shapes]));
-        this.dirty = true;
       })
       .catch((e) => this.onError?.(e))
       .finally(() => { this.fetching = false; });

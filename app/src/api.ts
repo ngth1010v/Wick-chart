@@ -20,7 +20,10 @@ export type IndMeta = {
 };
 /** Indicator shape in price/time space: a line from (t0, p0) to (t1, p1), or a filled box with those corners. */
 export type Shape = { kind: "line" | "box"; t0: number; p0: number; t1: number; p1: number; color: string };
-export type IndInfo = { id: number; def: string; params: Record<string, number> };
+/** error: panic message if the indicator code crashed (it then draws nothing). */
+export type IndInfo = { id: number; def: string; params: Record<string, number>; error: string | null };
+/** Hot reload of indicator sources, see app/src-tauri/src/hot.rs. */
+export type HotEvent = { state: "building" } | { state: "error"; msg: string } | { state: "ready"; defs: IndMeta[]; indicators: IndInfo[] };
 
 export type SymbolMeta = {
   name: string; description: string; digits: number; point: number; contract_size: number;
@@ -57,6 +60,8 @@ export const api = {
   window: async (from: number, to: number) => decodeWindow(await invoke<ArrayBuffer>("window", { from, to })),
   shapes: (from: number, to: number) => invoke<{ id: number; shapes: Shape[] }[]>("shapes", { from, to }),
   indicatorDefs: () => invoke<IndMeta[]>("indicator_defs"),
+  onHotReload: (cb: (e: HotEvent) => void) => listen<HotEvent>("indicators", (e) => cb(e.payload)),
+  watchIndicators: () => invoke<void>("watch_indicators"),
   addIndicator: (def: string, params: Record<string, number>) => invoke<IndInfo[]>("add_indicator", { def, params }),
   updateIndicator: (id: number, params: Record<string, number>) => invoke<IndInfo[]>("update_indicator", { id, params }),
   removeIndicator: (id: number) => invoke<IndInfo[]>("remove_indicator", { id }),
